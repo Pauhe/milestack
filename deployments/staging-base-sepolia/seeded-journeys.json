@@ -1,8 +1,8 @@
 {
   "version": 1,
   "environment": "staging-base-sepolia",
-  "generatedAt": "2026-06-10T12:48:12.457Z",
-  "baseTimestamp": "2026-06-10T12:48:12.457Z",
+  "generatedAt": "2026-06-10T18:44:54.709Z",
+  "baseTimestamp": "2026-06-10T18:44:54.709Z",
   "defaults": {
     "reviewWindowSeconds": 432000,
     "metadataVisibility": "public"
@@ -16,7 +16,7 @@
   },
   "journeys": {
     "happyPath": {
-      "escrowAddress": "0x6B04875773118C737B99f77Ce05aAa0c1Fff4D8B",
+      "escrowAddress": "0x8b2F6D906978CDc705bBfdbd1747C7A4f55972CF",
       "dealId": "staging-happy-001",
       "milestoneId": 0,
       "events": [
@@ -28,7 +28,7 @@
       ]
     },
     "timeoutPath": {
-      "escrowAddress": "0x4DB3F2A6D0431627f5e5A8F348Cf198eB3e53A18",
+      "escrowAddress": "0xc2204ECb704d7bc2729e231D4f196Df36CeE072f",
       "dealId": "staging-timeout-001",
       "milestoneId": 0,
       "events": [
@@ -39,7 +39,7 @@
       ]
     },
     "disputePath": {
-      "escrowAddress": "0xeEC5DC388Fc9Bbc7d8aF8291E341e61F9A554615",
+      "escrowAddress": "0x6771898aa6a829e8a6936E17b2bE97363525177f",
       "dealId": "staging-dispute-001",
       "milestoneId": 0,
       "events": [

@@ -46,6 +46,14 @@ const manifestPath = path.resolve(rootDir, "deployments", environment, "manifest
 const seedPath = path.resolve(rootDir, "deployments", environment, "seeded-journeys.json");
 const artifactPath = path.resolve(rootDir, "deployments", environment, "journey-verification.json");
 
+// Seed escrows with the metadata hash of the frontend's default deal metadata so
+// the demo deal verifies onchain instead of showing "mismatched". Must mirror the
+// backend exactly: keccak256(stringToHex(JSON.stringify(JSON.parse(file)))).
+const demoMetadataPath = path.resolve(rootDir, "web", "public", "demo", "deal-metadata.json");
+const demoMetadataHash = keccak256(
+  stringToHex(JSON.stringify(JSON.parse(fs.readFileSync(demoMetadataPath, "utf8"))))
+);
+
 const milestoneAmount = BigInt(process.env.STAGING_MILESTONE_AMOUNT ?? "1000000"); // 1 USDC
 const defaultReviewWindowSeconds = Number(process.env.STAGING_REVIEW_WINDOW_SECONDS ?? 432_000);
 const timeoutReviewWindowSeconds = Number(process.env.STAGING_TIMEOUT_REVIEW_WINDOW_SECONDS ?? 120);
@@ -296,7 +304,7 @@ async function bootstrapStaging() {
         accounts.buyer.address,
         accounts.seller.address,
         accounts.arbiter.address,
-        keccak256(stringToHex(`staging-${name}-${Date.now()}`)),
+        demoMetadataHash,
         [{ amount: milestoneAmount, reviewWindowSeconds: reviewWindow }],
       ],
     });
