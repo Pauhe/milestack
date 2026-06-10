@@ -40,6 +40,16 @@ log() {
   printf '[verify-s01] %s\n' "$1"
 }
 
+# Driver-aware index DB wipe: when DATABASE_URL points at Postgres the wipe runs
+# through the backend db module; otherwise the local SQLite files are removed.
+wipe_index_db() {
+  if [[ -n "${DATABASE_URL:-}" ]]; then
+    (cd "${ROOT_DIR}/backend" && npx tsx scripts/wipe-index-db.ts)
+  else
+    rm -f "${ROOT_DIR}/backend/data/milestack.sqlite" "${ROOT_DIR}/backend/data/milestack.sqlite-wal" "${ROOT_DIR}/backend/data/milestack.sqlite-shm"
+  fi
+}
+
 wait_for_backend() {
   local attempts=40
   local delay_seconds=0.25
@@ -106,7 +116,7 @@ log "phase=runtime-bootstrap status=complete"
 
 if [[ "${MANAGE_BACKEND}" == "1" ]]; then
   log "phase=backend-state-reset status=running"
-  rm -f "${ROOT_DIR}/backend/data/milestack.sqlite" "${ROOT_DIR}/backend/data/milestack.sqlite-wal" "${ROOT_DIR}/backend/data/milestack.sqlite-shm"
+  wipe_index_db
   log "phase=backend-state-reset status=complete"
 
   log "phase=backend-managed-start status=running"

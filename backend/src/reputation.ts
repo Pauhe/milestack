@@ -1,4 +1,4 @@
-import { db } from "./db.js";
+import { dbAll } from "./db.js";
 import { upsertUserRoleStats } from "./repository.js";
 
 type NormalizedMilestoneLike = {
@@ -121,9 +121,9 @@ function classifyDisputeOutcome(milestone: Pick<NormalizedMilestoneLike, "status
   };
 }
 
-function upsertRoleStats(role: "buyer" | "seller" | "arbiter", statsByAddress: Map<string, RoleStats>, updatedAtBlock: string) {
+async function upsertRoleStats(role: "buyer" | "seller" | "arbiter", statsByAddress: Map<string, RoleStats>, updatedAtBlock: string) {
   for (const [address, stats] of statsByAddress.entries()) {
-    upsertUserRoleStats({
+    await upsertUserRoleStats({
       address,
       role,
       completedDealsCount: stats.completedDeals,
@@ -141,22 +141,8 @@ function upsertRoleStats(role: "buyer" | "seller" | "arbiter", statsByAddress: M
   }
 }
 
-export function recomputeUserRoleStats(updatedAtBlock: string) {
-  const escrows = db
-    .prepare(
-      `
-        SELECT
-          address,
-          buyer_address,
-          seller_address,
-          arbiter_address,
-          deal_status,
-          total_released_to_seller,
-          total_refunded_to_buyer
-        FROM escrows
-      `
-    )
-    .all() as Array<{
+export async function recomputeUserRoleStats(updatedAtBlock: string): Promise<void> {
+  const escrows = await dbAll<{
     address: string;
     buyer_address: string;
     seller_address: string;
@@ -164,31 +150,41 @@ export function recomputeUserRoleStats(updatedAtBlock: string) {
     deal_status: number;
     total_released_to_seller: string;
     total_refunded_to_buyer: string;
-  }>;
+  }>(
+    `
+      SELECT
+        address,
+        buyer_address,
+        seller_address,
+        arbiter_address,
+        deal_status,
+        total_released_to_seller,
+        total_refunded_to_buyer
+      FROM escrows
+    `
+  );
 
-  const milestones = db
-    .prepare(
-      `
-        SELECT
-          escrow_address,
-          amount,
-          status,
-          dispute_hash,
-          buyer_award,
-          seller_award
-        FROM milestones
-      `
-    )
-    .all() as Array<{
+  const milestones = await dbAll<{
     escrow_address: string;
     amount: string;
     status: number;
     dispute_hash: string;
     buyer_award: string;
     seller_award: string;
-  }>;
+  }>(
+    `
+      SELECT
+        escrow_address,
+        amount,
+        status,
+        dispute_hash,
+        buyer_award,
+        seller_award
+      FROM milestones
+    `
+  );
 
-  recomputeUserRoleStatsFromReadModels({
+  await recomputeUserRoleStatsFromReadModels({
     escrows: escrows.map((item) => ({
       address: item.address,
       buyerAddress: item.buyer_address,
@@ -210,11 +206,11 @@ export function recomputeUserRoleStats(updatedAtBlock: string) {
   });
 }
 
-export function recomputeUserRoleStatsFromReadModels(input: {
+export async function recomputeUserRoleStatsFromReadModels(input: {
   escrows: NormalizedEscrowLike[];
   milestones: NormalizedMilestoneLike[];
   updatedAtBlock: string;
-}) {
+}): Promise<void> {
   const escrowsByAddress = new Map(input.escrows.map((item) => [item.address.toLowerCase(), item]));
 
   const buyerStatsByAddress = new Map<string, RoleStats>();
@@ -291,7 +287,7 @@ export function recomputeUserRoleStatsFromReadModels(input: {
     }
   }
 
-  upsertRoleStats("buyer", buyerStatsByAddress, input.updatedAtBlock);
-  upsertRoleStats("seller", sellerStatsByAddress, input.updatedAtBlock);
-  upsertRoleStats("arbiter", arbiterStatsByAddress, input.updatedAtBlock);
+  await upsertRoleStats("buyer", buyerStatsByAddress, input.updatedAtBlock);
+  await upsertRoleStats("seller", sellerStatsByAddress, input.updatedAtBlock);
+  await upsertRoleStats("arbiter", arbiterStatsByAddress, input.updatedAtBlock);
 }

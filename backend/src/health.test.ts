@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { deploymentManifest } from "./config.js";
-import { db, patchSyncHealthState } from "./db.js";
+import { dbRun, patchSyncHealthState, resetAllTables } from "./db.js";
 import { createApp } from "./index.js";
 import { insertEvent, upsertEscrow, upsertMetadataCache, upsertMilestone } from "./repository.js";
 import { syncLoopState } from "./sync-loop.js";
@@ -13,15 +13,8 @@ const SELLER = "0x3000000000000000000000000000000000000003";
 const ARBITER = "0x4000000000000000000000000000000000000004";
 const TOKEN = "0x5000000000000000000000000000000000000005";
 
-function resetDb() {
-  db.exec(`
-    DELETE FROM events;
-    DELETE FROM milestones;
-    DELETE FROM escrows;
-    DELETE FROM user_role_stats;
-    DELETE FROM metadata_cache;
-    DELETE FROM sync_state;
-  `);
+async function resetDb() {
+  await resetAllTables();
 }
 
 function resetLoopState() {
@@ -31,8 +24,8 @@ function resetLoopState() {
   syncLoopState.lastSyncError = null;
 }
 
-function seedEscrow() {
-  upsertEscrow({
+async function seedEscrow() {
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_ADDRESS,
     buyerAddress: BUYER,
@@ -52,7 +45,7 @@ function seedEscrow() {
     updatedAtBlock: "10",
   });
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xhash",
     metadataUrl: "mock://verified",
     verified: true,
@@ -61,7 +54,7 @@ function seedEscrow() {
     updatedAtBlock: "10",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_ADDRESS,
     milestoneId: 0,
@@ -106,10 +99,10 @@ async function jsonRequest(path: string) {
 }
 
 test("/health exposes canonical freshness, lag, phase, and loop observability", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 150n,
     lastAttemptedAt: "2026-02-01T00:01:00.000Z",
     lastSuccessfulBlock: 148n,
@@ -160,11 +153,11 @@ test("/health exposes canonical freshness, lag, phase, and loop observability", 
 });
 
 test("/health degrades safely when persisted sync state is malformed", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  db.prepare(`INSERT INTO sync_state (key, value) VALUES (?, ?)`).run("last_successful_block", "not-a-bigint");
-  db.prepare(`INSERT INTO sync_state (key, value) VALUES (?, ?)`).run("chain_head_seen", "still-not-a-bigint");
+  await dbRun(`INSERT INTO sync_state (key, value) VALUES (?, ?)`, ["last_successful_block", "not-a-bigint"]);
+  await dbRun(`INSERT INTO sync_state (key, value) VALUES (?, ?)`, ["chain_head_seen", "still-not-a-bigint"]);
 
   const { status, body } = await jsonRequest("/health");
 
@@ -182,11 +175,11 @@ test("/health degrades safely when persisted sync state is malformed", async () 
 });
 
 test("derived endpoints attach freshness metadata for fresh, rebuilding, and failed states", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 100n,
     lastAttemptedAt: "2026-02-01T00:02:00.000Z",
     lastSuccessfulBlock: 100n,
@@ -208,7 +201,7 @@ test("derived endpoints attach freshness metadata for fresh, rebuilding, and fai
     assert.equal(freshness.lastError, null);
   }
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     phase: "rebuild_projections",
     status: "rebuilding",
     lagBlocks: 0n,
@@ -225,7 +218,7 @@ test("derived endpoints attach freshness metadata for fresh, rebuilding, and fai
     assert.equal(freshness.phase, "rebuild_projections");
   }
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     phase: "discover_logs",
     status: "failed",
     lagBlocks: 42n,
@@ -247,11 +240,11 @@ test("derived endpoints attach freshness metadata for fresh, rebuilding, and fai
 });
 
 test("derived endpoints expose metadata/degraded truth payload contracts", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 120n,
     lastAttemptedAt: "2026-02-01T00:02:00.000Z",
     lastSuccessfulBlock: 120n,
@@ -291,11 +284,11 @@ test("derived endpoints expose metadata/degraded truth payload contracts", async
     assert.equal(dispute.state, "present");
   }
 
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xhash",
     metadataUrl: "mock://broken",
     verified: true,
@@ -318,11 +311,11 @@ test("derived endpoints expose metadata/degraded truth payload contracts", async
 });
 
 test("timeline endpoint preserves ambiguous-but-truthful claim attribution", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "20",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000aa",
@@ -333,7 +326,7 @@ test("timeline endpoint preserves ambiguous-but-truthful claim attribution", asy
     payloadJson: JSON.stringify({ milestoneId: "0" }),
   });
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "21",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000ab",
@@ -344,7 +337,7 @@ test("timeline endpoint preserves ambiguous-but-truthful claim attribution", asy
     payloadJson: JSON.stringify({ milestoneId: "1", sellerAmount: "100", feeAmount: "1" }),
   });
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 120n,
     lastAttemptedAt: "2026-02-01T00:02:00.000Z",
     lastSuccessfulBlock: 120n,

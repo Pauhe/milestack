@@ -36,6 +36,16 @@ log() {
   printf '[verify-s02] %s\n' "$1"
 }
 
+# Driver-aware index DB wipe: when DATABASE_URL points at Postgres the wipe runs
+# through the backend db module; otherwise the local SQLite files are removed.
+wipe_index_db() {
+  if [[ -n "${DATABASE_URL:-}" ]]; then
+    (cd "${ROOT_DIR}/backend" && npx tsx scripts/wipe-index-db.ts)
+  else
+    rm -f "${ROOT_DIR}/backend/data/milestack.sqlite" "${ROOT_DIR}/backend/data/milestack.sqlite-wal" "${ROOT_DIR}/backend/data/milestack.sqlite-shm"
+  fi
+}
+
 json_escape() {
   local value="$1"
   python3 - "$value" <<'PY'
@@ -110,7 +120,7 @@ restart_backend_managed() {
   fi
 
   if [[ "${reset_db}" == "1" ]]; then
-    rm -f "${ROOT_DIR}/backend/data/milestack.sqlite" "${ROOT_DIR}/backend/data/milestack.sqlite-wal" "${ROOT_DIR}/backend/data/milestack.sqlite-shm"
+    wipe_index_db
   fi
 
   (
@@ -371,7 +381,7 @@ if [[ -n "${MANAGED_BACKEND_PID:-}" ]]; then
   kill "${MANAGED_BACKEND_PID}" >/dev/null 2>&1 || true
   wait "${MANAGED_BACKEND_PID}" >/dev/null 2>&1 || true
 fi
-rm -f "${ROOT_DIR}/backend/data/milestack.sqlite" "${ROOT_DIR}/backend/data/milestack.sqlite-wal" "${ROOT_DIR}/backend/data/milestack.sqlite-shm"
+wipe_index_db
 phase_end "managed-restart-backend" "complete" "backend process stopped and index DB reset"
 
 if [[ "${MANAGE_WEB}" == "1" && "${RESTART_WEB_DURING_RECOVERY}" == "1" ]]; then

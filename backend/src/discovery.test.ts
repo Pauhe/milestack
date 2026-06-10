@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { deploymentManifest } from "./config.js";
-import { db, patchSyncHealthState } from "./db.js";
+import { patchSyncHealthState, resetAllTables } from "./db.js";
 import { createApp, discoveryReaders } from "./index.js";
 import { upsertEscrow, upsertMetadataCache, upsertMilestone, upsertUserRoleStats } from "./repository.js";
 import { syncLoopState } from "./sync-loop.js";
@@ -20,15 +20,8 @@ const ARBITER_B = "0x7000000000000000000000000000000000000007";
 
 const TOKEN = "0x9000000000000000000000000000000000000009";
 
-function resetDb() {
-  db.exec(`
-    DELETE FROM events;
-    DELETE FROM milestones;
-    DELETE FROM escrows;
-    DELETE FROM user_role_stats;
-    DELETE FROM metadata_cache;
-    DELETE FROM sync_state;
-  `);
+async function resetDb() {
+  await resetAllTables();
 }
 
 function resetLoopState() {
@@ -64,8 +57,8 @@ async function jsonRequest(path: string) {
   }
 }
 
-function seedEscrows() {
-  upsertEscrow({
+async function seedEscrows() {
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_A,
     buyerAddress: BUYER_A,
@@ -85,7 +78,7 @@ function seedEscrows() {
     updatedAtBlock: "30",
   });
 
-  upsertEscrow({
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_B,
     buyerAddress: BUYER_B,
@@ -105,7 +98,7 @@ function seedEscrows() {
     updatedAtBlock: "40",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_A,
     milestoneId: 0,
@@ -122,7 +115,7 @@ function seedEscrows() {
     metadataDescription: "Milestone scope",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_A,
     milestoneId: 1,
@@ -139,7 +132,7 @@ function seedEscrows() {
     metadataDescription: "Final delivery",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_B,
     milestoneId: 0,
@@ -156,7 +149,7 @@ function seedEscrows() {
     metadataDescription: "Paid out",
   });
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xmeta-a",
     metadataUrl: "mock://meta-a",
     verified: true,
@@ -165,7 +158,7 @@ function seedEscrows() {
     updatedAtBlock: "30",
   });
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xmeta-b",
     metadataUrl: "mock://meta-b",
     verified: true,
@@ -174,7 +167,7 @@ function seedEscrows() {
     updatedAtBlock: "40",
   });
 
-  upsertUserRoleStats({
+  await upsertUserRoleStats({
     address: BUYER_A,
     role: "buyer",
     completedDealsCount: 1,
@@ -190,7 +183,7 @@ function seedEscrows() {
     updatedAtBlock: "31",
   });
 
-  upsertUserRoleStats({
+  await upsertUserRoleStats({
     address: SELLER_A,
     role: "seller",
     completedDealsCount: 0,
@@ -206,7 +199,7 @@ function seedEscrows() {
     updatedAtBlock: "31",
   });
 
-  upsertUserRoleStats({
+  await upsertUserRoleStats({
     address: ARBITER_A,
     role: "arbiter",
     completedDealsCount: 0,
@@ -224,11 +217,11 @@ function seedEscrows() {
 }
 
 test("GET /discover returns chain-aware informational rows with conservative truth/capability metadata", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrows();
+  await seedEscrows();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 50n,
     lastAttemptedAt: "2026-02-01T00:01:00.000Z",
     lastSuccessfulBlock: 50n,
@@ -288,11 +281,11 @@ test("GET /discover returns chain-aware informational rows with conservative tru
 });
 
 test("GET /discover degrades freshness and missing role stats conservatively", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrows();
+  await seedEscrows();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 60n,
     lastAttemptedAt: "2026-02-01T00:02:00.000Z",
     lastSuccessfulBlock: 40n,
@@ -340,10 +333,10 @@ test("GET /discover degrades freshness and missing role stats conservatively", a
 });
 
 test("GET /discover preserves chain-aware identity key when address bytes match across chains", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  upsertEscrow({
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_A,
     buyerAddress: BUYER_A,
@@ -363,7 +356,7 @@ test("GET /discover preserves chain-aware identity key when address bytes match 
     updatedAtBlock: "1",
   });
 
-  upsertEscrow({
+  await upsertEscrow({
     chainId: 31337,
     address: ESCROW_A,
     buyerAddress: BUYER_B,
@@ -383,7 +376,7 @@ test("GET /discover preserves chain-aware identity key when address bytes match 
     updatedAtBlock: "2",
   });
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 2n,
     lastAttemptedAt: "2026-02-01T00:00:00.000Z",
     lastSuccessfulBlock: 2n,
@@ -408,10 +401,10 @@ test("GET /discover preserves chain-aware identity key when address bytes match 
 });
 
 test("GET /discover returns degraded empty payload instead of crashing on malformed aggregate rows", async (t) => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 60n,
     lastAttemptedAt: "2026-02-01T00:02:00.000Z",
     lastSuccessfulBlock: 60n,

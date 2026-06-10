@@ -194,9 +194,9 @@ function extractBearerToken(request: express.Request): string | null {
   return direct ? direct.trim() : null;
 }
 
-function safeReadSyncHealth(): { health: SyncHealthState | null; error: string | null } {
+async function safeReadSyncHealth(): Promise<{ health: SyncHealthState | null; error: string | null }> {
   try {
-    return { health: getSyncHealthState(), error: null };
+    return { health: await getSyncHealthState(), error: null };
   } catch (error) {
     return {
       health: null,
@@ -233,8 +233,8 @@ function deriveFreshnessState(health: SyncHealthState | null): FreshnessState {
   return "fresh";
 }
 
-function buildFreshness(): EndpointFreshness {
-  const { health, error } = safeReadSyncHealth();
+async function buildFreshness(): Promise<EndpointFreshness> {
+  const { health, error } = await safeReadSyncHealth();
   const state = deriveFreshnessState(health);
   const degraded = state !== "fresh";
 
@@ -254,8 +254,8 @@ function buildFreshness(): EndpointFreshness {
   };
 }
 
-function buildHealthPayload(): HealthPayload {
-  const freshness = buildFreshness();
+async function buildHealthPayload(): Promise<HealthPayload> {
+  const freshness = await buildFreshness();
 
   return {
     indexedBlock: freshness.indexedBlock,
@@ -412,7 +412,7 @@ function emptyRoleStats(reason: string) {
   };
 }
 
-function selectRoleStats(rows: ReturnType<typeof getUserRoleStats>, role: "buyer" | "seller" | "arbiter") {
+function selectRoleStats(rows: Awaited<ReturnType<typeof getUserRoleStats>>, role: "buyer" | "seller" | "arbiter") {
   const matches = rows.filter((item) => item.role === role);
 
   if (matches.length === 0) {
@@ -510,7 +510,7 @@ function normalizeRoleStatsRows(rows: unknown, role: "buyer" | "seller" | "arbit
 
     const candidate = row as Record<string, unknown>;
     return typeof candidate.role === "string";
-  }) as ReturnType<typeof getUserRoleStats>;
+  }) as Awaited<ReturnType<typeof getUserRoleStats>>;
 
   if (validRows.length !== rows.length) {
     return [emptyRoleStats(`Malformed indexed ${role} role stats rows detected; using conservative fallback.`)];
@@ -552,13 +552,13 @@ function fallbackDiscoverPayload(freshness: EndpointFreshness, reason: string) {
 export function createApp() {
   const app = express();
 
-  app.get("/health", (_request, response) => {
+  app.get("/health", async (_request, response) => {
     response.json({
       ok: true,
       environment: deploymentManifest.environment,
       chainId: deploymentManifest.chain.chainId,
       factoryAddress: deploymentManifest.contracts.escrowFactory.address,
-      sync: buildHealthPayload(),
+      sync: await buildHealthPayload(),
       runtime: {
         deploymentEnv: readDeploymentEnv(),
         manifestVersion: deploymentManifest.version,
@@ -580,18 +580,19 @@ export function createApp() {
       await runSyncOnce();
       response.json({
         ok: true,
-        indexedBlock: buildFreshness().indexedBlock,
+        indexedBlock: (await buildFreshness()).indexedBlock,
       });
     } catch (error) {
       response.status(500).json({ error: sanitizeErrorMessage(error) });
     }
   });
 
-  app.get("/discover", (_request, response) => {
-    const freshness = buildFreshness();
+  app.get("/discover", async (_request, response) => {
+    const freshness = await buildFreshness();
 
     try {
-      const rows = discoveryReaders.listDiscoveryAggregates(deploymentManifest.chain.chainId).map((aggregate): DiscoveryCardRow => {
+      const aggregates = await discoveryReaders.listDiscoveryAggregates(deploymentManifest.chain.chainId);
+      const rows = aggregates.map((aggregate): DiscoveryCardRow => {
         const metadata = deriveMetadataTruth(aggregate.escrow.metadata_hash, aggregate.metadataCache ?? undefined);
         const buyerStats = normalizeRoleStatsRows(aggregate.roleStats.buyer, "buyer")[0];
         const sellerStats = normalizeRoleStatsRows(aggregate.roleStats.seller, "seller")[0];
@@ -670,18 +671,19 @@ export function createApp() {
     }
   });
 
-  app.get("/escrows/:address/milestones", (request, response) => {
+  app.get("/escrows/:address/milestones", async (request, response) => {
     try {
       const address = getAddress(request.params.address);
-      const escrow = getEscrow(deploymentManifest.chain.chainId, address);
+      const escrow = await getEscrow(deploymentManifest.chain.chainId, address);
       if (!escrow) {
         response.status(404).json({ error: "Escrow not indexed" });
         return;
       }
 
-      const metadataTruth = deriveMetadataTruth(escrow.metadata_hash, getMetadataCache(escrow.metadata_hash));
+      const metadataTruth = deriveMetadataTruth(escrow.metadata_hash, await getMetadataCache(escrow.metadata_hash));
       const nowUnixSeconds = Math.floor(Date.now() / 1000);
-      const milestones = listMilestones(deploymentManifest.chain.chainId, address).map((milestone) => {
+      const milestoneRows = await listMilestones(deploymentManifest.chain.chainId, address);
+      const milestones = milestoneRows.map((milestone) => {
         const metadataVerification = readMilestoneMetadataTruth(metadataTruth.payload, milestone);
 
         return {
@@ -698,7 +700,7 @@ export function createApp() {
       response.json({
         items: milestones,
         metadata: metadataTruth,
-        freshness: buildFreshness(),
+        freshness: await buildFreshness(),
       });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
@@ -708,13 +710,13 @@ export function createApp() {
   app.get("/escrows/:address", async (request, response) => {
     try {
       const address = getAddress(request.params.address);
-      const overview = getEscrow(deploymentManifest.chain.chainId, address);
+      const overview = await getEscrow(deploymentManifest.chain.chainId, address);
       if (!overview) {
         response.status(404).json({ error: "Escrow not indexed" });
         return;
       }
 
-      const metadata = deriveMetadataTruth(overview.metadata_hash, getMetadataCache(overview.metadata_hash));
+      const metadata = deriveMetadataTruth(overview.metadata_hash, await getMetadataCache(overview.metadata_hash));
 
       response.json({
         ...overview,
@@ -737,7 +739,7 @@ export function createApp() {
                 reason: null,
               },
         },
-        freshness: buildFreshness(),
+        freshness: await buildFreshness(),
       });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
@@ -748,19 +750,19 @@ export function createApp() {
     try {
       const address = getAddress(request.params.address);
       const milestoneId = Number(request.params.milestoneId);
-      const escrow = getEscrow(deploymentManifest.chain.chainId, address);
+      const escrow = await getEscrow(deploymentManifest.chain.chainId, address);
       if (!escrow) {
         response.status(404).json({ error: "Escrow not indexed" });
         return;
       }
 
-      const milestone = getMilestone(deploymentManifest.chain.chainId, address, milestoneId);
+      const milestone = await getMilestone(deploymentManifest.chain.chainId, address, milestoneId);
       if (!milestone) {
         response.status(404).json({ error: "Milestone not indexed" });
         return;
       }
 
-      const metadataTruth = deriveMetadataTruth(escrow.metadata_hash, getMetadataCache(escrow.metadata_hash));
+      const metadataTruth = deriveMetadataTruth(escrow.metadata_hash, await getMetadataCache(escrow.metadata_hash));
 
       response.json({
         ...milestone,
@@ -769,7 +771,7 @@ export function createApp() {
           evidence: buildHashContextTruth(toLowerHex(milestone.evidence_hash)),
           disputeContext: buildHashContextTruth(toLowerHex(milestone.dispute_hash)),
         },
-        freshness: buildFreshness(),
+        freshness: await buildFreshness(),
       });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
@@ -779,8 +781,8 @@ export function createApp() {
   app.get("/escrows/:address/timeline", async (request, response) => {
     try {
       const address = getAddress(request.params.address);
-      const participants = getEscrowParticipants(deploymentManifest.chain.chainId, address);
-      const rawTimeline = getTimeline(deploymentManifest.chain.chainId, address) as Array<{ event_name: string; payload_json: string; summary: string }>;
+      const participants = await getEscrowParticipants(deploymentManifest.chain.chainId, address);
+      const rawTimeline = (await getTimeline(deploymentManifest.chain.chainId, address)) as Array<{ event_name: string; payload_json: string; summary: string }>;
 
       const timeline = rawTimeline.map((event, index) => {
         const payload = JSON.parse(event.payload_json) as Record<string, unknown>;
@@ -819,16 +821,16 @@ export function createApp() {
         };
       });
 
-      response.json({ items: timeline, freshness: buildFreshness() });
+      response.json({ items: timeline, freshness: await buildFreshness() });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
     }
   });
 
-  app.get("/users/:address/reputation", (request, response) => {
+  app.get("/users/:address/reputation", async (request, response) => {
     try {
       const address = getAddress(request.params.address);
-      const stats = getUserRoleStats(address);
+      const stats = await getUserRoleStats(address);
 
       response.json({
         address,
@@ -841,7 +843,7 @@ export function createApp() {
           disputeOutcomePolicy:
             "count_only_recorded_disputes_with_replayable_resolution_signals; unresolved_or_ambiguous_outcomes_never_counted_as_wins",
         },
-        freshness: buildFreshness(),
+        freshness: await buildFreshness(),
       });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
@@ -858,10 +860,12 @@ let syncTimer: ReturnType<typeof setInterval> | null = null;
 export function startServer() {
   // Seeds a fresh index and self-repairs a cursor poisoned below the deploy
   // block; public RPCs cap eth_getLogs ranges, so an invalid low cursor would
-  // strand the indexer on an unbounded scan.
-  repairSyncCursor(BigInt(deploymentManifest.deployedAt.blockNumber));
-
-  void runSyncOnce().catch(() => {
+  // strand the indexer on an unbounded scan. The repair must complete before
+  // the first sync runs, hence the sequenced async block.
+  void (async () => {
+    await repairSyncCursor(BigInt(deploymentManifest.deployedAt.blockNumber));
+    await runSyncOnce();
+  })().catch(() => {
     // Error state is reflected through persisted sync health and syncLoopState.
   });
 

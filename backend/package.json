@@ -15,8 +15,10 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@types/pg": "8.20.0",
     "better-sqlite3": "^12.9.0",
     "express": "^5.2.1",
+    "pg": "8.21.0",
     "viem": "^2.48.2"
   },
   "devDependencies": {

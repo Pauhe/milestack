@@ -6,7 +6,7 @@ import { type Address, encodeEventTopics, keccak256, stringToHex, zeroAddress, z
 import { escrowFactoryAbi } from "./abi/escrowFactoryAbi.js";
 import { milestoneEscrowAbi } from "./abi/milestoneEscrowAbi.js";
 import { deploymentManifest } from "./config.js";
-import { db, getSyncHealthState, patchSyncHealthState } from "./db.js";
+import { dbRun, getSyncHealthState, patchSyncHealthState, resetAllTables } from "./db.js";
 import {
   rebuildIndexerFromPersistedEvents,
   resetIndexerMetadataLoader,
@@ -46,7 +46,7 @@ const dealStatusCompleted = 2;
 const milestoneStatusPaidOut = 7;
 
 test("syncIndexer is replay-safe and preserves deterministic projections across restart + rebuild", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
@@ -54,7 +54,7 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
   setIndexerPublicClient(client);
 
   try {
-    patchSyncHealthState({
+    await patchSyncHealthState({
       lastSuccessfulBlock: 0n,
       chainHeadSeen: 0n,
       lagBlocks: 0n,
@@ -66,7 +66,7 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
       lastAttemptedBlock: 0n,
     });
 
-    upsertMetadataCache({
+    await upsertMetadataCache({
       metadataHash: METADATA_HASH,
       metadataUrl: "mock://metadata",
       verified: true,
@@ -78,17 +78,17 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
     const firstRun = await syncIndexer();
     assert.equal(firstRun.insertedEventCount, 6);
     assert.equal(firstRun.replayedEventCount, 6);
-    assert.equal(getEventCount(), 6);
+    assert.equal(await getEventCount(), 6);
 
-    const escrowAfterFirstRun = getEscrow(31337, ESCROW_ADDRESS);
+    const escrowAfterFirstRun = await getEscrow(31337, ESCROW_ADDRESS);
     assert.ok(escrowAfterFirstRun);
     assert.equal(escrowAfterFirstRun.deal_status, dealStatusCompleted);
 
-    const milestoneAfterFirstRun = getMilestone(31337, ESCROW_ADDRESS, 0);
+    const milestoneAfterFirstRun = await getMilestone(31337, ESCROW_ADDRESS, 0);
     assert.ok(milestoneAfterFirstRun);
     assert.equal(milestoneAfterFirstRun.status, milestoneStatusPaidOut);
 
-    const sellerStatsAfterFirstRun = getUserRoleStats(SELLER).find((item) => item.role === "seller");
+    const sellerStatsAfterFirstRun = (await getUserRoleStats(SELLER)).find((item) => item.role === "seller");
     assert.ok(sellerStatsAfterFirstRun);
     assert.equal(sellerStatsAfterFirstRun.completed_deals_count, 1);
     assert.equal(sellerStatsAfterFirstRun.completed_milestones_count, 1);
@@ -96,9 +96,9 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
     const secondRun = await syncIndexer();
     assert.equal(secondRun.insertedEventCount, 0, "no new events should be inserted on overlap replay");
     assert.equal(secondRun.replayedEventCount, 6, "rebuild should replay canonical events");
-    assert.equal(getEventCount(), 6, "event ingestion must remain idempotent");
+    assert.equal(await getEventCount(), 6, "event ingestion must remain idempotent");
 
-    const healthAfterSecondRun = getSyncHealthState();
+    const healthAfterSecondRun = await getSyncHealthState();
     assert.equal(healthAfterSecondRun.status, "healthy");
     assert.equal(healthAfterSecondRun.phase, "idle");
     assert.equal(healthAfterSecondRun.lastSuccessfulBlock, 200n);
@@ -108,17 +108,17 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
     const rebuildResult = await rebuildIndexerFromPersistedEvents();
     assert.equal(rebuildResult.insertedEventCount, 0);
     assert.equal(rebuildResult.replayedEventCount, 6);
-    assert.equal(getEventCount(), 6);
+    assert.equal(await getEventCount(), 6);
 
-    const escrowAfterRebuild = getEscrow(31337, ESCROW_ADDRESS);
+    const escrowAfterRebuild = await getEscrow(31337, ESCROW_ADDRESS);
     assert.ok(escrowAfterRebuild);
     assert.equal(escrowAfterRebuild.deal_status, dealStatusCompleted);
 
-    const milestoneAfterRebuild = getMilestone(31337, ESCROW_ADDRESS, 0);
+    const milestoneAfterRebuild = await getMilestone(31337, ESCROW_ADDRESS, 0);
     assert.ok(milestoneAfterRebuild);
     assert.equal(milestoneAfterRebuild.status, milestoneStatusPaidOut);
 
-    const sellerStatsAfterRebuild = getUserRoleStats(SELLER).find((item) => item.role === "seller");
+    const sellerStatsAfterRebuild = (await getUserRoleStats(SELLER)).find((item) => item.role === "seller");
     assert.ok(sellerStatsAfterRebuild);
     assert.equal(sellerStatsAfterRebuild.completed_deals_count, 1);
     assert.equal(sellerStatsAfterRebuild.completed_milestones_count, 1);
@@ -128,7 +128,7 @@ test("syncIndexer is replay-safe and preserves deterministic projections across 
 });
 
 test("syncIndexer batches escrow log discovery into bounded RPC fan-out for high known-escrow sets", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
 
@@ -177,13 +177,13 @@ test("syncIndexer batches escrow log discovery into bounded RPC fan-out for high
     const firstRun = await syncIndexer();
 
     assert.equal(firstRun.insertedEventCount, highEscrowCount * 2);
-    assert.equal(getEventCount(), highEscrowCount * 2);
+    assert.equal(await getEventCount(), highEscrowCount * 2);
     assert.equal(client.getEscrowGetLogsCallCount(), 1, "known escrows should be fetched in one batched getLogs call");
 
     const secondRun = await syncIndexer();
     assert.equal(secondRun.insertedEventCount, 0, "overlap replay remains idempotent");
     assert.equal(secondRun.replayedEventCount, highEscrowCount * 2);
-    assert.equal(getEventCount(), highEscrowCount * 2);
+    assert.equal(await getEventCount(), highEscrowCount * 2);
 
     assert.equal(client.getEscrowGetLogsCallCount(), 2, "each sync should make one escrow batched getLogs call");
     assert.equal(client.getLogsCallCount(), 4, "two syncs should call getLogs for factory + escrow batches");
@@ -293,7 +293,7 @@ test("deriveActorDetails resolves actor addresses for each role and preserves co
 });
 
 test("syncIndexer persists failure state when RPC log discovery fails and keeps last successful checkpoint", async () => {
-  resetDb();
+  await resetDb();
 
   const erroringClient = {
     chain: { id: 31337 },
@@ -309,7 +309,7 @@ test("syncIndexer persists failure state when RPC log discovery fails and keeps 
     },
   };
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastSuccessfulBlock: 40n,
     chainHeadSeen: 40n,
     lagBlocks: 0n,
@@ -323,7 +323,7 @@ test("syncIndexer persists failure state when RPC log discovery fails and keeps 
 
   await assert.rejects(() => syncIndexer(), /rpc timeout while reading logs/);
 
-  const health = getSyncHealthState();
+  const health = await getSyncHealthState();
   assert.equal(health.status, "failed");
   assert.equal(health.phase, "discover_logs");
   assert.equal(health.lastSuccessfulBlock, 40n);
@@ -335,24 +335,11 @@ test("syncIndexer persists failure state when RPC log discovery fails and keeps 
 });
 
 test("rebuildIndexerFromPersistedEvents fails on malformed payload JSON and marks sync failed", async () => {
-  resetDb();
+  await resetDb();
 
-  db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(deploymentManifest.chain.chainId, "10", "0xmalformed", "0", ESCROW_ADDRESS, "EscrowCreated", "Escrow deployed", "{not-json");
+  await insertEventRow(deploymentManifest.chain.chainId, "10", "0xmalformed", "0", ESCROW_ADDRESS, "EscrowCreated", "Escrow deployed", "{not-json");
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     status: "healthy",
     phase: "idle",
     lastSuccessfulBlock: 10n,
@@ -363,16 +350,16 @@ test("rebuildIndexerFromPersistedEvents fails on malformed payload JSON and mark
 
   await assert.rejects(() => rebuildIndexerFromPersistedEvents(), /Malformed payload_json/);
 
-  const health = getSyncHealthState();
+  const health = await getSyncHealthState();
   assert.equal(health.status, "failed");
   assert.equal(health.phase, "rebuild_projections");
   assert.match(health.lastError ?? "", /Malformed payload_json/);
 });
 
 test("rebuildIndexerFromPersistedEvents on empty canonical events table is stable and healthy", async () => {
-  resetDb();
+  await resetDb();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     status: "healthy",
     phase: "idle",
     lastSuccessfulBlock: 0n,
@@ -385,7 +372,7 @@ test("rebuildIndexerFromPersistedEvents on empty canonical events table is stabl
   assert.equal(result.replayedEventCount, 0);
   assert.equal(result.escrowsIndexed, 0);
 
-  const health = getSyncHealthState();
+  const health = await getSyncHealthState();
   assert.equal(health.status, "healthy");
   assert.equal(health.phase, "idle");
   assert.equal(health.lastSuccessfulBlock, 0n);
@@ -393,14 +380,14 @@ test("rebuildIndexerFromPersistedEvents on empty canonical events table is stabl
 });
 
 test("syncIndexer marks stale status when metadata verification is degraded", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
   setIndexerPublicClient(client);
 
   try {
-    upsertMetadataCache({
+    await upsertMetadataCache({
       metadataHash: METADATA_HASH,
       metadataUrl: "mock://broken",
       verified: true,
@@ -412,7 +399,7 @@ test("syncIndexer marks stale status when metadata verification is degraded", as
     const result = await syncIndexer();
     assert.equal(result.insertedEventCount, 6);
 
-    const health = getSyncHealthState();
+    const health = await getSyncHealthState();
     assert.equal(health.status, "stale");
     assert.equal(health.phase, "idle");
     assert.match(health.lastError ?? "", /metadata verification degraded/);
@@ -422,7 +409,7 @@ test("syncIndexer marks stale status when metadata verification is degraded", as
 });
 
 test("syncIndexer populates metadata cache for discovered escrows and stays healthy when payload verifies", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
@@ -436,17 +423,17 @@ test("syncIndexer populates metadata cache for discovered escrows and stays heal
     const result = await syncIndexer();
     assert.equal(result.insertedEventCount, 6);
 
-    const cacheRow = getMetadataCache(METADATA_HASH);
+    const cacheRow = await getMetadataCache(METADATA_HASH);
     assert.ok(cacheRow, "sync should write a metadata cache row for the discovered escrow");
     assert.equal(cacheRow.verified, 1);
     assert.ok(cacheRow.payload_json);
     assert.equal(cacheRow.error, null);
 
-    const milestone = getMilestone(31337, ESCROW_ADDRESS, 0);
+    const milestone = await getMilestone(31337, ESCROW_ADDRESS, 0);
     assert.ok(milestone);
     assert.equal(milestone.metadata_title, "Discovery", "verified payload should enrich milestone projections");
 
-    const health = getSyncHealthState();
+    const health = await getSyncHealthState();
     assert.equal(health.status, "healthy");
     assert.equal(health.lastError, null);
   } finally {
@@ -456,7 +443,7 @@ test("syncIndexer populates metadata cache for discovered escrows and stays heal
 });
 
 test("syncIndexer records a clean hash mismatch without degrading health", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
@@ -471,13 +458,13 @@ test("syncIndexer records a clean hash mismatch without degrading health", async
   try {
     await syncIndexer();
 
-    const cacheRow = getMetadataCache(METADATA_HASH);
+    const cacheRow = await getMetadataCache(METADATA_HASH);
     assert.ok(cacheRow);
     assert.equal(cacheRow.verified, 0);
     assert.ok(cacheRow.payload_json, "mismatch keeps the loaded payload for ambiguity display");
     assert.equal(cacheRow.error, null);
 
-    const health = getSyncHealthState();
+    const health = await getSyncHealthState();
     assert.equal(health.status, "healthy", "a clean hash mismatch is deal ambiguity, not infrastructure degradation");
     assert.equal(health.lastError, null);
   } finally {
@@ -487,7 +474,7 @@ test("syncIndexer records a clean hash mismatch without degrading health", async
 });
 
 test("syncIndexer degrades on metadata load failure and heals on a later sync", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
@@ -502,7 +489,7 @@ test("syncIndexer degrades on metadata load failure and heals on a later sync", 
   try {
     await syncIndexer();
 
-    const degradedHealth = getSyncHealthState();
+    const degradedHealth = await getSyncHealthState();
     assert.equal(degradedHealth.status, "stale");
     assert.match(degradedHealth.lastError ?? "", /metadata verification degraded/);
 
@@ -515,11 +502,11 @@ test("syncIndexer degrades on metadata load failure and heals on a later sync", 
 
     await syncIndexer();
 
-    const healedRow = getMetadataCache(METADATA_HASH);
+    const healedRow = await getMetadataCache(METADATA_HASH);
     assert.ok(healedRow);
     assert.equal(healedRow.verified, 1, "failed fetches must be retried on the next sync");
 
-    const healedHealth = getSyncHealthState();
+    const healedHealth = await getSyncHealthState();
     assert.equal(healedHealth.status, "healthy");
     assert.equal(healedHealth.lastError, null);
   } finally {
@@ -529,7 +516,7 @@ test("syncIndexer degrades on metadata load failure and heals on a later sync", 
 });
 
 test("syncIndexer refuses to move the cursor backwards when the RPC head regresses", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   seedHistory(client, { includeEscrowCreated: true });
@@ -540,19 +527,19 @@ test("syncIndexer refuses to move the cursor backwards when the RPC head regress
 
   try {
     await syncIndexer();
-    assert.equal(getSyncHealthState().lastSuccessfulBlock, 200n);
+    assert.equal((await getSyncHealthState()).lastSuccessfulBlock, 200n);
 
     head = 1n; // lagging load-balanced public RPC node
     await assert.rejects(() => syncIndexer(), /refusing sync cursor regression/);
 
-    const healthAfterRegression = getSyncHealthState();
+    const healthAfterRegression = await getSyncHealthState();
     assert.equal(healthAfterRegression.lastSuccessfulBlock, 200n, "cursor must never move backwards");
     assert.equal(healthAfterRegression.status, "failed");
 
     head = 201n; // healthy node again
     await syncIndexer();
 
-    const healedHealth = getSyncHealthState();
+    const healedHealth = await getSyncHealthState();
     assert.equal(healedHealth.status, "healthy");
     assert.equal(healedHealth.lastSuccessfulBlock, 201n);
   } finally {
@@ -562,7 +549,7 @@ test("syncIndexer refuses to move the cursor backwards when the RPC head regress
 });
 
 test("syncIndexer ignores non-EscrowCreated factory logs", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
@@ -576,9 +563,9 @@ test("syncIndexer ignores non-EscrowCreated factory logs", async () => {
 
     assert.equal(result.insertedEventCount, 0);
     assert.equal(result.escrowsIndexed, 0);
-    assert.equal(getEventCount(), 0);
+    assert.equal(await getEventCount(), 0);
 
-    const health = getSyncHealthState();
+    const health = await getSyncHealthState();
     assert.equal(health.status, "healthy");
     assert.equal(health.lastSuccessfulBlock, 200n);
   } finally {
@@ -587,7 +574,7 @@ test("syncIndexer ignores non-EscrowCreated factory logs", async () => {
 });
 
 test("syncIndexer ignores escrow logs from unknown addresses and untracked event topics", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
@@ -621,13 +608,13 @@ test("syncIndexer ignores escrow logs from unknown addresses and untracked event
     const result = await syncIndexer();
 
     assert.equal(result.insertedEventCount, 1, "only EscrowCreated should persist");
-    assert.equal(getEventCount(), 1);
+    assert.equal(await getEventCount(), 1);
 
-    const escrow = getEscrow(31337, ESCROW_ADDRESS);
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
     assert.ok(escrow);
     assert.equal(escrow.total_funded, "0");
 
-    const milestone = getMilestone(31337, ESCROW_ADDRESS, 0);
+    const milestone = await getMilestone(31337, ESCROW_ADDRESS, 0);
     assert.ok(milestone);
     assert.equal(milestone.status, 0);
   } finally {
@@ -636,28 +623,15 @@ test("syncIndexer ignores escrow logs from unknown addresses and untracked event
 });
 
 test("rebuildIndexerFromPersistedEvents tolerates orphan lifecycle events and still persists healthy outcome", async () => {
-  resetDb();
+  await resetDb();
 
   const chainId = 31337;
   const client = createMockClient();
   setIndexerPublicClient(client);
 
-  db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(chainId, "42", makeTxHash(4200), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: 0, amount: "1000" }));
+  await insertEventRow(chainId, "42", makeTxHash(4200), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: 0, amount: "1000" }));
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     status: "healthy",
     phase: "idle",
     lastSuccessfulBlock: 42n,
@@ -670,9 +644,9 @@ test("rebuildIndexerFromPersistedEvents tolerates orphan lifecycle events and st
 
   assert.equal(result.replayedEventCount, 1);
   assert.equal(result.escrowsIndexed, 0);
-  assert.equal(getEscrow(31337, ESCROW_ADDRESS), undefined);
+  assert.equal(await getEscrow(31337, ESCROW_ADDRESS), undefined);
 
-  const health = getSyncHealthState();
+  const health = await getSyncHealthState();
   assert.equal(health.status, "healthy");
   assert.equal(health.phase, "idle");
 
@@ -680,28 +654,15 @@ test("rebuildIndexerFromPersistedEvents tolerates orphan lifecycle events and st
 });
 
 test("rebuildIndexerFromPersistedEvents fails when payload_json is not an object", async () => {
-  resetDb();
+  await resetDb();
 
   const chainId = 31337;
   const client = createMockClient();
   setIndexerPublicClient(client);
 
-  db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(chainId, "11", makeTxHash(1100), "0", ESCROW_ADDRESS, "EscrowCreated", "Escrow deployed", JSON.stringify(["not", "object"]));
+  await insertEventRow(chainId, "11", makeTxHash(1100), "0", ESCROW_ADDRESS, "EscrowCreated", "Escrow deployed", JSON.stringify(["not", "object"]));
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     status: "healthy",
     phase: "idle",
     lastSuccessfulBlock: 11n,
@@ -712,7 +673,7 @@ test("rebuildIndexerFromPersistedEvents fails when payload_json is not an object
 
   await assert.rejects(() => rebuildIndexerFromPersistedEvents(), /Malformed payload_json object/);
 
-  const health = getSyncHealthState();
+  const health = await getSyncHealthState();
   assert.equal(health.status, "failed");
   assert.equal(health.phase, "rebuild_projections");
 
@@ -720,7 +681,7 @@ test("rebuildIndexerFromPersistedEvents fails when payload_json is not an object
 });
 
 test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and metadata fallback behavior", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   const chainId = 31337;
@@ -729,20 +690,7 @@ test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and met
   client.seed(deploymentManifest.contracts.escrowFactory.address, []);
   setIndexerPublicClient(client);
 
-  db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(
+  await insertEventRow(
     chainId,
     "10",
     makeTxHash(10000),
@@ -761,29 +709,14 @@ test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and met
     })
   );
 
-  const insertEventRow = db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  );
+  await insertEventRow(chainId, "11", makeTxHash(10001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: "0", amount: "111" }));
+  await insertEventRow(chainId, "12", makeTxHash(10002), "0", ESCROW_ADDRESS, "MilestoneSubmitted", "Seller submitted milestone evidence", JSON.stringify({ milestoneId: "0", evidenceHash: zeroHash, submittedAt: "12", reviewDeadline: "112" }));
+  await insertEventRow(chainId, "13", makeTxHash(10003), "0", ESCROW_ADDRESS, "MilestoneDisputed", "Buyer opened a dispute", JSON.stringify({ milestoneId: "0", disputeHash: zeroHash }));
+  await insertEventRow(chainId, "14", makeTxHash(10004), "0", ESCROW_ADDRESS, "DisputeResolved", "Arbiter resolved disputed milestone", JSON.stringify({ milestoneId: "0", buyerAmount: "0", sellerAmount: "100", feeAmount: "11" }));
+  await insertEventRow(chainId, "15", makeTxHash(10005), "0", ESCROW_ADDRESS, "MilestoneCancelled", "Remaining milestone cancelled", JSON.stringify({ milestoneId: "1" }));
+  await insertEventRow(chainId, "16", makeTxHash(10006), "0", ESCROW_ADDRESS, "DealCancelled", "Deal cancelled", JSON.stringify({}));
 
-  insertEventRow.run(chainId, "11", makeTxHash(10001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: "0", amount: "111" }));
-  insertEventRow.run(chainId, "12", makeTxHash(10002), "0", ESCROW_ADDRESS, "MilestoneSubmitted", "Seller submitted milestone evidence", JSON.stringify({ milestoneId: "0", evidenceHash: zeroHash, submittedAt: "12", reviewDeadline: "112" }));
-  insertEventRow.run(chainId, "13", makeTxHash(10003), "0", ESCROW_ADDRESS, "MilestoneDisputed", "Buyer opened a dispute", JSON.stringify({ milestoneId: "0", disputeHash: zeroHash }));
-  insertEventRow.run(chainId, "14", makeTxHash(10004), "0", ESCROW_ADDRESS, "DisputeResolved", "Arbiter resolved disputed milestone", JSON.stringify({ milestoneId: "0", buyerAmount: "0", sellerAmount: "100", feeAmount: "11" }));
-  insertEventRow.run(chainId, "15", makeTxHash(10005), "0", ESCROW_ADDRESS, "MilestoneCancelled", "Remaining milestone cancelled", JSON.stringify({ milestoneId: "1" }));
-  insertEventRow.run(chainId, "16", makeTxHash(10006), "0", ESCROW_ADDRESS, "DealCancelled", "Deal cancelled", JSON.stringify({}));
-
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: metadataHashNoPayload,
     metadataUrl: "mock://degraded",
     verified: false,
@@ -797,7 +730,7 @@ test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and met
 
     assert.equal(result.replayedEventCount, 7);
 
-    const escrow = getEscrow(31337, ESCROW_ADDRESS);
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
     assert.ok(escrow);
     assert.equal(escrow.deal_status, 3);
     assert.equal(escrow.current_milestone_index, 1);
@@ -805,18 +738,18 @@ test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and met
     assert.equal(escrow.total_released_to_seller, "100");
     assert.equal(escrow.total_fees_collected, "11");
 
-    const milestone0 = getMilestone(31337, ESCROW_ADDRESS, 0);
+    const milestone0 = await getMilestone(31337, ESCROW_ADDRESS, 0);
     assert.ok(milestone0);
     assert.equal(milestone0.status, 7);
     assert.equal(milestone0.amount, "111");
     assert.equal(milestone0.metadata_title, null, "non-string metadata title should fail soft to null");
     assert.equal(milestone0.metadata_description, "ok");
 
-    const milestone1 = getMilestone(31337, ESCROW_ADDRESS, 1);
+    const milestone1 = await getMilestone(31337, ESCROW_ADDRESS, 1);
     assert.ok(milestone1);
     assert.equal(milestone1.status, 9);
 
-    const health = getSyncHealthState();
+    const health = await getSyncHealthState();
     assert.equal(health.status, "stale");
     assert.match(health.lastError ?? "", /metadata verification degraded/);
   } finally {
@@ -825,28 +758,13 @@ test("rebuildIndexerFromPersistedEvents applies dispute lifecycle events and met
 });
 
 test("rebuildIndexerFromPersistedEvents preserves terminal paidOut milestone against late MilestoneApproved", async () => {
-  resetDb();
+  await resetDb();
 
   const chainId = 31337;
   const client = createMockClient();
   setIndexerPublicClient(client);
 
-  const insertEventRow = db.prepare(
-    `
-      INSERT INTO events (
-        chain_id,
-        block_number,
-        tx_hash,
-        log_index,
-        escrow_address,
-        event_name,
-        summary,
-        payload_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  );
-
-  insertEventRow.run(
+  await insertEventRow(
     chainId,
     "10",
     makeTxHash(12000),
@@ -864,20 +782,20 @@ test("rebuildIndexerFromPersistedEvents preserves terminal paidOut milestone aga
       metadataHash: METADATA_HASH,
     })
   );
-  insertEventRow.run(chainId, "11", makeTxHash(12001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: 0, amount: "1500" }));
-  insertEventRow.run(chainId, "12", makeTxHash(12002), "0", ESCROW_ADDRESS, "MilestoneClaimed", "Milestone payout finalized", JSON.stringify({ milestoneId: 0, sellerAmount: "1490", feeAmount: "10" }));
-  insertEventRow.run(chainId, "13", makeTxHash(12003), "0", ESCROW_ADDRESS, "MilestoneApproved", "Buyer approved milestone", JSON.stringify({ milestoneId: 0 }));
+  await insertEventRow(chainId, "11", makeTxHash(12001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: 0, amount: "1500" }));
+  await insertEventRow(chainId, "12", makeTxHash(12002), "0", ESCROW_ADDRESS, "MilestoneClaimed", "Milestone payout finalized", JSON.stringify({ milestoneId: 0, sellerAmount: "1490", feeAmount: "10" }));
+  await insertEventRow(chainId, "13", makeTxHash(12003), "0", ESCROW_ADDRESS, "MilestoneApproved", "Buyer approved milestone", JSON.stringify({ milestoneId: 0 }));
 
   try {
     const result = await rebuildIndexerFromPersistedEvents();
     assert.equal(result.replayedEventCount, 4);
 
-    const milestone = getMilestone(chainId, ESCROW_ADDRESS, 0);
+    const milestone = await getMilestone(chainId, ESCROW_ADDRESS, 0);
     assert.ok(milestone);
     assert.equal(milestone.status, 7, "late approval must not downgrade already-terminal payout status");
     assert.equal(milestone.seller_award, "1490");
 
-    const escrow = getEscrow(chainId, ESCROW_ADDRESS);
+    const escrow = await getEscrow(chainId, ESCROW_ADDRESS);
     assert.ok(escrow);
     assert.equal(escrow.total_released_to_seller, "1490");
   } finally {
@@ -885,15 +803,26 @@ test("rebuildIndexerFromPersistedEvents preserves terminal paidOut milestone aga
   }
 });
 
-function resetDb() {
-  db.exec(`
-    DELETE FROM events;
-    DELETE FROM milestones;
-    DELETE FROM escrows;
-    DELETE FROM user_role_stats;
-    DELETE FROM metadata_cache;
-    DELETE FROM sync_state;
-  `);
+async function resetDb() {
+  await resetAllTables();
+}
+
+function insertEventRow(...params: unknown[]) {
+  return dbRun(
+    `
+      INSERT INTO events (
+        chain_id,
+        block_number,
+        tx_hash,
+        log_index,
+        escrow_address,
+        event_name,
+        summary,
+        payload_json
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+    params
+  );
 }
 
 function createMockClient() {
@@ -1136,7 +1065,7 @@ function padUint(value: bigint): `0x${string}` {
 }
 
 test("syncIndexer clamps a maliciously large milestoneCount on EscrowCreated", async () => {
-  resetDb();
+  await resetDb();
 
   const client = createMockClient();
   const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
@@ -1166,12 +1095,12 @@ test("syncIndexer clamps a maliciously large milestoneCount on EscrowCreated", a
   try {
     await syncIndexer();
 
-    const escrow = getEscrow(31337, ESCROW_ADDRESS);
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
     assert.ok(escrow, "escrow should still be indexed");
 
     // Placeholder milestones are clamped to the cap (256): id 0 exists, id 256+ does not.
-    assert.ok(getMilestone(31337, ESCROW_ADDRESS, 0), "milestone 0 should exist");
-    assert.equal(getMilestone(31337, ESCROW_ADDRESS, 256), undefined, "milestones beyond the cap must not be created");
+    assert.ok(await getMilestone(31337, ESCROW_ADDRESS, 0), "milestone 0 should exist");
+    assert.equal(await getMilestone(31337, ESCROW_ADDRESS, 256), undefined, "milestones beyond the cap must not be created");
   } finally {
     resetIndexerPublicClient();
     resetIndexerMetadataLoader();

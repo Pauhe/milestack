@@ -1,4 +1,4 @@
-import { db } from "./db.js";
+import { dbAll, dbExec, dbGet, dbRun } from "./db.js";
 
 export type EscrowRow = {
   chain_id: number;
@@ -55,7 +55,7 @@ function normalizeChainAndAddress(chainId: number, address: string) {
   };
 }
 
-export function upsertEscrow(input: {
+export async function upsertEscrow(input: {
   chainId: number;
   address: string;
   buyerAddress: string;
@@ -73,10 +73,10 @@ export function upsertEscrow(input: {
   totalFeesCollected: string;
   createdAtBlock: string;
   updatedAtBlock: string;
-}) {
+}): Promise<void> {
   const key = normalizeChainAndAddress(input.chainId, input.address);
 
-  db.prepare(
+  await dbRun(
     `
       INSERT INTO escrows (
         chain_id,
@@ -97,7 +97,7 @@ export function upsertEscrow(input: {
         created_at_block,
         updated_at_block
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(chain_id, address) DO UPDATE SET
+      ON CONFLICT (chain_id, address) DO UPDATE SET
         buyer_address = excluded.buyer_address,
         seller_address = excluded.seller_address,
         arbiter_address = excluded.arbiter_address,
@@ -112,29 +112,30 @@ export function upsertEscrow(input: {
         total_refunded_to_buyer = excluded.total_refunded_to_buyer,
         total_fees_collected = excluded.total_fees_collected,
         updated_at_block = excluded.updated_at_block
-    `
-  ).run(
-    key.chainId,
-    key.address,
-    input.buyerAddress,
-    input.sellerAddress,
-    input.arbiterAddress,
-    input.tokenAddress,
-    input.metadataHash,
-    input.milestoneCount,
-    input.dealStatus,
-    input.currentMilestoneIndex,
-    input.activeDisputeMilestoneId,
-    input.totalFunded,
-    input.totalReleasedToSeller,
-    input.totalRefundedToBuyer,
-    input.totalFeesCollected,
-    input.createdAtBlock,
-    input.updatedAtBlock
+    `,
+    [
+      key.chainId,
+      key.address,
+      input.buyerAddress,
+      input.sellerAddress,
+      input.arbiterAddress,
+      input.tokenAddress,
+      input.metadataHash,
+      input.milestoneCount,
+      input.dealStatus,
+      input.currentMilestoneIndex,
+      input.activeDisputeMilestoneId,
+      input.totalFunded,
+      input.totalReleasedToSeller,
+      input.totalRefundedToBuyer,
+      input.totalFeesCollected,
+      input.createdAtBlock,
+      input.updatedAtBlock,
+    ]
   );
 }
 
-export function upsertMilestone(input: {
+export async function upsertMilestone(input: {
   chainId: number;
   escrowAddress: string;
   milestoneId: number;
@@ -149,10 +150,10 @@ export function upsertMilestone(input: {
   sellerAward: string;
   metadataTitle: string | null;
   metadataDescription: string | null;
-}) {
+}): Promise<void> {
   const key = normalizeChainAndAddress(input.chainId, input.escrowAddress);
 
-  db.prepare(
+  await dbRun(
     `
       INSERT INTO milestones (
         chain_id,
@@ -170,7 +171,7 @@ export function upsertMilestone(input: {
         metadata_title,
         metadata_description
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(chain_id, escrow_address, milestone_id) DO UPDATE SET
+      ON CONFLICT (chain_id, escrow_address, milestone_id) DO UPDATE SET
         amount = excluded.amount,
         status = excluded.status,
         review_window_seconds = excluded.review_window_seconds,
@@ -182,26 +183,27 @@ export function upsertMilestone(input: {
         seller_award = excluded.seller_award,
         metadata_title = excluded.metadata_title,
         metadata_description = excluded.metadata_description
-    `
-  ).run(
-    key.chainId,
-    key.address,
-    input.milestoneId,
-    input.amount,
-    input.status,
-    input.reviewWindowSeconds,
-    input.submittedAt,
-    input.reviewDeadline,
-    input.evidenceHash,
-    input.disputeHash,
-    input.buyerAward,
-    input.sellerAward,
-    input.metadataTitle,
-    input.metadataDescription
+    `,
+    [
+      key.chainId,
+      key.address,
+      input.milestoneId,
+      input.amount,
+      input.status,
+      input.reviewWindowSeconds,
+      input.submittedAt,
+      input.reviewDeadline,
+      input.evidenceHash,
+      input.disputeHash,
+      input.buyerAward,
+      input.sellerAward,
+      input.metadataTitle,
+      input.metadataDescription,
+    ]
   );
 }
 
-export function insertEvent(input: {
+export async function insertEvent(input: {
   chainId: number;
   blockNumber: string;
   txHash: string;
@@ -210,11 +212,10 @@ export function insertEvent(input: {
   eventName: string;
   summary: string;
   payloadJson: string;
-}) {
-  const result = db
-    .prepare(
-      `
-      INSERT OR IGNORE INTO events (
+}): Promise<boolean> {
+  const result = await dbRun(
+    `
+      INSERT INTO events (
         chain_id,
         block_number,
         tx_hash,
@@ -224,9 +225,9 @@ export function insertEvent(input: {
         summary,
         payload_json
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `
-    )
-    .run(
+      ON CONFLICT (chain_id, tx_hash, log_index) DO NOTHING
+    `,
+    [
       input.chainId,
       input.blockNumber,
       input.txHash,
@@ -234,113 +235,111 @@ export function insertEvent(input: {
       input.escrowAddress.toLowerCase(),
       input.eventName,
       input.summary,
-      input.payloadJson
-    );
+      input.payloadJson,
+    ]
+  );
 
   return result.changes === 1;
 }
 
-export function getEscrow(chainId: number, address: string) {
+export async function getEscrow(chainId: number, address: string): Promise<EscrowRow | undefined> {
   const key = normalizeChainAndAddress(chainId, address);
-  return db
-    .prepare("SELECT * FROM escrows WHERE chain_id = ? AND address = ?")
-    .get(key.chainId, key.address) as EscrowRow | undefined;
+  return dbGet<EscrowRow>("SELECT * FROM escrows WHERE chain_id = ? AND address = ?", [key.chainId, key.address]);
 }
 
-export function getMilestone(chainId: number, address: string, milestoneId: number) {
+export async function getMilestone(chainId: number, address: string, milestoneId: number): Promise<MilestoneRow | undefined> {
   const key = normalizeChainAndAddress(chainId, address);
-  return db
-    .prepare("SELECT * FROM milestones WHERE chain_id = ? AND escrow_address = ? AND milestone_id = ?")
-    .get(key.chainId, key.address, milestoneId) as MilestoneRow | undefined;
+  return dbGet<MilestoneRow>(
+    "SELECT * FROM milestones WHERE chain_id = ? AND escrow_address = ? AND milestone_id = ?",
+    [key.chainId, key.address, milestoneId]
+  );
 }
 
-export function listMilestones(chainId: number, address: string) {
+export async function listMilestones(chainId: number, address: string): Promise<MilestoneRow[]> {
   const key = normalizeChainAndAddress(chainId, address);
-  return db
-    .prepare(
-      `
-        SELECT * FROM milestones
-        WHERE chain_id = ? AND escrow_address = ?
-        ORDER BY milestone_id ASC
-      `
-    )
-    .all(key.chainId, key.address) as MilestoneRow[];
+  return dbAll<MilestoneRow>(
+    `
+      SELECT * FROM milestones
+      WHERE chain_id = ? AND escrow_address = ?
+      ORDER BY milestone_id ASC
+    `,
+    [key.chainId, key.address]
+  );
 }
 
-export function getTimeline(chainId: number, address: string) {
+export async function getTimeline(chainId: number, address: string): Promise<EventRow[]> {
   const key = normalizeChainAndAddress(chainId, address);
-  return db
-    .prepare(
-      `
-        SELECT * FROM events
-        WHERE chain_id = ? AND escrow_address = ?
-        ORDER BY CAST(block_number AS INTEGER) ASC, CAST(log_index AS INTEGER) ASC
-      `
-    )
-    .all(key.chainId, key.address);
+  return dbAll<EventRow>(
+    `
+      SELECT * FROM events
+      WHERE chain_id = ? AND escrow_address = ?
+      ORDER BY CAST(block_number AS BIGINT) ASC, CAST(log_index AS BIGINT) ASC
+    `,
+    [key.chainId, key.address]
+  );
 }
 
-export function getEscrowParticipants(chainId: number, address: string) {
+export async function getEscrowParticipants(
+  chainId: number,
+  address: string
+): Promise<
+  | {
+      buyer_address: string;
+      seller_address: string;
+      arbiter_address: string;
+    }
+  | undefined
+> {
   const key = normalizeChainAndAddress(chainId, address);
-  return db
-    .prepare(
-      `
-        SELECT buyer_address, seller_address, arbiter_address
-        FROM escrows
-        WHERE chain_id = ? AND address = ?
-      `
-    )
-    .get(key.chainId, key.address) as
-    | {
-        buyer_address: string;
-        seller_address: string;
-        arbiter_address: string;
-      }
-    | undefined;
+  return dbGet(
+    `
+      SELECT buyer_address, seller_address, arbiter_address
+      FROM escrows
+      WHERE chain_id = ? AND address = ?
+    `,
+    [key.chainId, key.address]
+  );
 }
 
-export function listKnownEscrows(chainId: number): string[] {
-  return db
-    .prepare("SELECT address FROM escrows WHERE chain_id = ?")
-    .all(chainId)
-    .map((row) => (row as { address: string }).address);
+export async function listKnownEscrows(chainId: number): Promise<string[]> {
+  const rows = await dbAll<{ address: string }>("SELECT address FROM escrows WHERE chain_id = ?", [chainId]);
+  return rows.map((row) => row.address);
 }
 
-export function listAllEvents(chainId: number) {
-  return db
-    .prepare(
-      `
-        SELECT * FROM events
-        WHERE chain_id = ?
-        ORDER BY CAST(block_number AS INTEGER) ASC, CAST(log_index AS INTEGER) ASC
-      `
-    )
-    .all(chainId) as EventRow[];
+export async function listAllEvents(chainId: number): Promise<EventRow[]> {
+  return dbAll<EventRow>(
+    `
+      SELECT * FROM events
+      WHERE chain_id = ?
+      ORDER BY CAST(block_number AS BIGINT) ASC, CAST(log_index AS BIGINT) ASC
+    `,
+    [chainId]
+  );
 }
 
-export function getEventCount(chainId?: number) {
+export async function getEventCount(chainId?: number): Promise<number> {
   if (chainId === undefined) {
-    const row = db.prepare("SELECT COUNT(*) AS count FROM events").get() as { count: number };
-    return row.count;
+    const row = await dbGet<{ count: number }>("SELECT COUNT(*) AS count FROM events");
+    return row?.count ?? 0;
   }
 
-  const row = db.prepare("SELECT COUNT(*) AS count FROM events WHERE chain_id = ?").get(chainId) as { count: number };
-  return row.count;
+  const row = await dbGet<{ count: number }>("SELECT COUNT(*) AS count FROM events WHERE chain_id = ?", [chainId]);
+  return row?.count ?? 0;
 }
 
-export function clearDerivedReadModels() {
-  db.exec(`
+export async function clearDerivedReadModels(): Promise<void> {
+  await dbExec(`
     DELETE FROM milestones;
     DELETE FROM escrows;
     DELETE FROM user_role_stats;
   `);
 }
 
-export function clearMetadataCache() {
-  db.exec("DELETE FROM metadata_cache;");
+export async function clearMetadataCache(): Promise<void> {
+  await dbExec("DELETE FROM metadata_cache;");
 }
 
-export function upsertUserRoleStats(input: {
+export async function upsertUserRoleStats(input: {
   address: string;
   role: string;
   completedDealsCount: number;
@@ -354,8 +353,8 @@ export function upsertUserRoleStats(input: {
   cancellationCount: number;
   totalVolume: string;
   updatedAtBlock: string;
-}) {
-  db.prepare(
+}): Promise<void> {
+  await dbRun(
     `
       INSERT INTO user_role_stats (
         address,
@@ -372,7 +371,7 @@ export function upsertUserRoleStats(input: {
         total_volume,
         updated_at_block
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(address, role) DO UPDATE SET
+      ON CONFLICT (address, role) DO UPDATE SET
         completed_deals_count = excluded.completed_deals_count,
         completed_milestones_count = excluded.completed_milestones_count,
         dispute_count = excluded.dispute_count,
@@ -384,21 +383,22 @@ export function upsertUserRoleStats(input: {
         cancellation_count = excluded.cancellation_count,
         total_volume = excluded.total_volume,
         updated_at_block = excluded.updated_at_block
-    `
-  ).run(
-    input.address.toLowerCase(),
-    input.role,
-    input.completedDealsCount,
-    input.completedMilestonesCount,
-    input.disputeCount,
-    input.disputeWinsCount,
-    input.disputeLossesCount,
-    input.resolvedDisputeCount,
-    input.unresolvedDisputeCount,
-    input.disputeSplitCount,
-    input.cancellationCount,
-    input.totalVolume,
-    input.updatedAtBlock
+    `,
+    [
+      input.address.toLowerCase(),
+      input.role,
+      input.completedDealsCount,
+      input.completedMilestonesCount,
+      input.disputeCount,
+      input.disputeWinsCount,
+      input.disputeLossesCount,
+      input.resolvedDisputeCount,
+      input.unresolvedDisputeCount,
+      input.disputeSplitCount,
+      input.cancellationCount,
+      input.totalVolume,
+      input.updatedAtBlock,
+    ]
   );
 }
 
@@ -418,26 +418,25 @@ export type UserRoleStatsRow = {
   updated_at_block: string;
 };
 
-export function getUserRoleStats(address: string) {
-  return db
-    .prepare(
-      `
-        SELECT * FROM user_role_stats
-        WHERE address = ?
-      `
-    )
-    .all(address.toLowerCase()) as UserRoleStatsRow[];
+export async function getUserRoleStats(address: string): Promise<UserRoleStatsRow[]> {
+  return dbAll<UserRoleStatsRow>(
+    `
+      SELECT * FROM user_role_stats
+      WHERE address = ?
+    `,
+    [address.toLowerCase()]
+  );
 }
 
-export function upsertMetadataCache(input: {
+export async function upsertMetadataCache(input: {
   metadataHash: string;
   metadataUrl: string;
   verified: boolean;
   payloadJson: string | null;
   error: string | null;
   updatedAtBlock: string;
-}) {
-  db.prepare(
+}): Promise<void> {
+  await dbRun(
     `
       INSERT INTO metadata_cache (
         metadata_hash,
@@ -447,34 +446,22 @@ export function upsertMetadataCache(input: {
         error,
         updated_at_block
       ) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(metadata_hash) DO UPDATE SET
+      ON CONFLICT (metadata_hash) DO UPDATE SET
         metadata_url = excluded.metadata_url,
         verified = excluded.verified,
         payload_json = excluded.payload_json,
         error = excluded.error,
         updated_at_block = excluded.updated_at_block
-    `
-  ).run(
-    input.metadataHash,
-    input.metadataUrl,
-    input.verified ? 1 : 0,
-    input.payloadJson,
-    input.error,
-    input.updatedAtBlock
+    `,
+    [
+      input.metadataHash,
+      input.metadataUrl,
+      input.verified ? 1 : 0,
+      input.payloadJson,
+      input.error,
+      input.updatedAtBlock,
+    ]
   );
-}
-
-export function getMetadataCache(metadataHash: string) {
-  return db.prepare("SELECT * FROM metadata_cache WHERE metadata_hash = ?").get(metadataHash) as
-    | {
-        metadata_hash: string;
-        metadata_url: string;
-        verified: number;
-        payload_json: string | null;
-        error: string | null;
-        updated_at_block: string;
-      }
-    | undefined;
 }
 
 export type MetadataCacheRow = {
@@ -485,6 +472,10 @@ export type MetadataCacheRow = {
   error: string | null;
   updated_at_block: string;
 };
+
+export async function getMetadataCache(metadataHash: string): Promise<MetadataCacheRow | undefined> {
+  return dbGet<MetadataCacheRow>("SELECT * FROM metadata_cache WHERE metadata_hash = ?", [metadataHash]);
+}
 
 export type DiscoveryMilestoneSummary = {
   totalCount: number;
@@ -511,72 +502,68 @@ export type DiscoveryAggregateRow = {
   roleStats: DiscoveryParticipantRoleStats;
 };
 
-export function listMetadataCache() {
-  return db.prepare("SELECT * FROM metadata_cache").all() as MetadataCacheRow[];
+export async function listMetadataCache(): Promise<MetadataCacheRow[]> {
+  return dbAll<MetadataCacheRow>("SELECT * FROM metadata_cache");
 }
 
-export function listEscrowsByChain(chainId: number) {
-  return db
-    .prepare(
-      `
-        SELECT * FROM escrows
-        WHERE chain_id = ?
-        ORDER BY CAST(updated_at_block AS INTEGER) DESC, address ASC
-      `
-    )
-    .all(chainId) as EscrowRow[];
+export async function listEscrowsByChain(chainId: number): Promise<EscrowRow[]> {
+  return dbAll<EscrowRow>(
+    `
+      SELECT * FROM escrows
+      WHERE chain_id = ?
+      ORDER BY CAST(updated_at_block AS BIGINT) DESC, address ASC
+    `,
+    [chainId]
+  );
 }
 
-function queryRowsForEscrowAddresses(chainId: number, escrowAddresses: string[]) {
+async function queryRowsForEscrowAddresses(chainId: number, escrowAddresses: string[]): Promise<MilestoneRow[]> {
   if (escrowAddresses.length === 0) {
     return [];
   }
 
   const placeholders = escrowAddresses.map(() => "?").join(", ");
-  return db
-    .prepare(
-      `
-        SELECT * FROM milestones
-        WHERE chain_id = ? AND escrow_address IN (${placeholders})
-      `
-    )
-    .all(chainId, ...escrowAddresses) as MilestoneRow[];
+  return dbAll<MilestoneRow>(
+    `
+      SELECT * FROM milestones
+      WHERE chain_id = ? AND escrow_address IN (${placeholders})
+    `,
+    [chainId, ...escrowAddresses]
+  );
 }
 
-function queryRowsForMetadataHashes(metadataHashes: string[]) {
+async function queryRowsForMetadataHashes(metadataHashes: string[]): Promise<MetadataCacheRow[]> {
   if (metadataHashes.length === 0) {
     return [];
   }
 
   const placeholders = metadataHashes.map(() => "?").join(", ");
-  return db
-    .prepare(
-      `
-        SELECT * FROM metadata_cache
-        WHERE metadata_hash IN (${placeholders})
-      `
-    )
-    .all(...metadataHashes) as MetadataCacheRow[];
+  return dbAll<MetadataCacheRow>(
+    `
+      SELECT * FROM metadata_cache
+      WHERE metadata_hash IN (${placeholders})
+    `,
+    metadataHashes
+  );
 }
 
-function queryRowsForParticipantAddresses(addresses: string[]) {
+async function queryRowsForParticipantAddresses(addresses: string[]): Promise<UserRoleStatsRow[]> {
   if (addresses.length === 0) {
     return [];
   }
 
   const placeholders = addresses.map(() => "?").join(", ");
-  return db
-    .prepare(
-      `
-        SELECT * FROM user_role_stats
-        WHERE address IN (${placeholders})
-      `
-    )
-    .all(...addresses) as UserRoleStatsRow[];
+  return dbAll<UserRoleStatsRow>(
+    `
+      SELECT * FROM user_role_stats
+      WHERE address IN (${placeholders})
+    `,
+    addresses
+  );
 }
 
-export function listDiscoveryAggregates(chainId: number): DiscoveryAggregateRow[] {
-  const escrows = listEscrowsByChain(chainId);
+export async function listDiscoveryAggregates(chainId: number): Promise<DiscoveryAggregateRow[]> {
+  const escrows = await listEscrowsByChain(chainId);
   const escrowAddresses = escrows.map((escrow) => escrow.address);
   const metadataHashes = Array.from(new Set(escrows.map((escrow) => escrow.metadata_hash)));
   const participantAddresses = Array.from(
@@ -585,9 +572,9 @@ export function listDiscoveryAggregates(chainId: number): DiscoveryAggregateRow[
     )
   );
 
-  const milestoneRows = queryRowsForEscrowAddresses(chainId, escrowAddresses);
-  const metadataRows = queryRowsForMetadataHashes(metadataHashes);
-  const participantRoleStatsRows = queryRowsForParticipantAddresses(participantAddresses);
+  const milestoneRows = await queryRowsForEscrowAddresses(chainId, escrowAddresses);
+  const metadataRows = await queryRowsForMetadataHashes(metadataHashes);
+  const participantRoleStatsRows = await queryRowsForParticipantAddresses(participantAddresses);
 
   const milestonesByEscrowAddress = new Map<string, MilestoneRow[]>();
   for (const milestone of milestoneRows) {

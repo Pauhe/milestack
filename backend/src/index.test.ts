@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { deploymentManifest } from "./config.js";
-import { db, patchSyncHealthState } from "./db.js";
+import { patchSyncHealthState, resetAllTables } from "./db.js";
 import { createApp, discoveryReaders } from "./index.js";
 import { setIndexerPublicClient, resetIndexerPublicClient } from "./indexer.js";
 import { insertEvent, upsertEscrow, upsertMetadataCache, upsertMilestone } from "./repository.js";
@@ -15,15 +15,8 @@ const SELLER = "0x3000000000000000000000000000000000000003";
 const ARBITER = "0x4000000000000000000000000000000000000004";
 const TOKEN = "0x5000000000000000000000000000000000000005";
 
-function resetDb() {
-  db.exec(`
-    DELETE FROM events;
-    DELETE FROM milestones;
-    DELETE FROM escrows;
-    DELETE FROM user_role_stats;
-    DELETE FROM metadata_cache;
-    DELETE FROM sync_state;
-  `);
+async function resetDb() {
+  await resetAllTables();
 }
 
 function resetLoopState() {
@@ -33,8 +26,8 @@ function resetLoopState() {
   syncLoopState.lastSyncError = null;
 }
 
-function seedEscrow() {
-  upsertEscrow({
+async function seedEscrow() {
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_ADDRESS,
     buyerAddress: BUYER,
@@ -54,7 +47,7 @@ function seedEscrow() {
     updatedAtBlock: "10",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_ADDRESS,
     milestoneId: 0,
@@ -71,7 +64,7 @@ function seedEscrow() {
     metadataDescription: "Verified from payload",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_ADDRESS,
     milestoneId: 1,
@@ -88,7 +81,7 @@ function seedEscrow() {
     metadataDescription: "No payload row",
   });
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xmeta",
     metadataUrl: "mock://meta",
     verified: true,
@@ -134,7 +127,7 @@ async function jsonRequest(path: string, method: "GET" | "POST" = "GET") {
 }
 
 test("POST /sync succeeds with indexed checkpoint and fails closed with sanitized errors", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
   setIndexerPublicClient({
@@ -164,10 +157,10 @@ test("POST /sync succeeds with indexed checkpoint and fails closed with sanitize
 });
 
 test("GET /discover keeps stale truth explicit and normalizes malformed role stats", async (t) => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 44n,
     lastAttemptedAt: "2026-02-01T00:03:00.000Z",
     lastSuccessfulBlock: 44n,
@@ -308,11 +301,11 @@ test("GET /discover keeps stale truth explicit and normalizes malformed role sta
 });
 
 test("escrow detail routes preserve active dispute and conservative metadata/evidence truth", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 60n,
     lastAttemptedAt: "2026-02-01T00:04:00.000Z",
     lastSuccessfulBlock: 60n,
@@ -364,11 +357,11 @@ test("escrow detail routes preserve active dispute and conservative metadata/evi
 });
 
 test("timeline route annotates hash truth and fails closed for malformed payload rows", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
-  seedEscrow();
+  await seedEscrow();
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "20",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000c1",
@@ -379,7 +372,7 @@ test("timeline route annotates hash truth and fails closed for malformed payload
     payloadJson: JSON.stringify({ milestoneId: "0" }),
   });
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "21",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000c2",
@@ -390,7 +383,7 @@ test("timeline route annotates hash truth and fails closed for malformed payload
     payloadJson: JSON.stringify({ milestoneId: "0", disputeHash: "0xabc" }),
   });
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "22",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000c3",
@@ -426,7 +419,7 @@ test("timeline route annotates hash truth and fails closed for malformed payload
   const resolvedDisputeContext = resolvedTruth.disputeContext as Record<string, unknown>;
   assert.equal(resolvedDisputeContext.state, "missing");
 
-  insertEvent({
+  await insertEvent({
     chainId: deploymentManifest.chain.chainId,
     blockNumber: "23",
     txHash: "0x10000000000000000000000000000000000000000000000000000000000000c4",
@@ -443,7 +436,7 @@ test("timeline route annotates hash truth and fails closed for malformed payload
 });
 
 test("routes reject malformed params and preserve 404s for missing indexed entities", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
   const missingEscrow = await jsonRequest(`/escrows/${MISSING_ESCROW_ADDRESS}`);
@@ -458,7 +451,7 @@ test("routes reject malformed params and preserve 404s for missing indexed entit
   assert.equal(missingMilestone.status, 404);
   assert.equal(missingMilestone.body.error, "Escrow not indexed");
 
-  seedEscrow();
+  await seedEscrow();
   const existingEscrowMissingMilestone = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/milestones/999`);
   assert.equal(existingEscrowMissingMilestone.status, 404);
   assert.equal(existingEscrowMissingMilestone.body.error, "Milestone not indexed");
@@ -480,10 +473,10 @@ test("routes reject malformed params and preserve 404s for missing indexed entit
 });
 
 test("metadata verification exposes mismatched state when payload entry exists but fields are non-string/mismatched", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  upsertEscrow({
+  await upsertEscrow({
     chainId: deploymentManifest.chain.chainId,
     address: ESCROW_ADDRESS,
     buyerAddress: BUYER,
@@ -503,7 +496,7 @@ test("metadata verification exposes mismatched state when payload entry exists b
     updatedAtBlock: "1",
   });
 
-  upsertMilestone({
+  await upsertMilestone({
     chainId: deploymentManifest.chain.chainId,
     escrowAddress: ESCROW_ADDRESS,
     milestoneId: 0,
@@ -520,7 +513,7 @@ test("metadata verification exposes mismatched state when payload entry exists b
     metadataDescription: "Expected description",
   });
 
-  upsertMetadataCache({
+  await upsertMetadataCache({
     metadataHash: "0xmeta-mismatch",
     metadataUrl: "mock://mismatch",
     verified: true,
@@ -546,10 +539,10 @@ test("metadata verification exposes mismatched state when payload entry exists b
 });
 
 test("health and discover degrade safely when metadata visibility is unknown and non-Error exceptions bubble", async (t) => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: 77n,
     lastAttemptedAt: "2026-02-01T00:05:00.000Z",
     lastSuccessfulBlock: 77n,
@@ -586,7 +579,7 @@ test("health and discover degrade safely when metadata visibility is unknown and
 });
 
 test("POST /sync enforces SYNC_AUTH_TOKEN when configured", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
 
   setIndexerPublicClient({
@@ -632,7 +625,7 @@ test("POST /sync enforces SYNC_AUTH_TOKEN when configured", async () => {
 });
 
 test("POST /sync stays open when SYNC_AUTH_TOKEN is unset", async () => {
-  resetDb();
+  await resetDb();
   resetLoopState();
   delete process.env.SYNC_AUTH_TOKEN;
 

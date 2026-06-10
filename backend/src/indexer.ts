@@ -4,7 +4,7 @@ import { escrowFactoryAbi } from "./abi/escrowFactoryAbi.js";
 import { milestoneEscrowAbi } from "./abi/milestoneEscrowAbi.js";
 import { publicClient as defaultPublicClient } from "./clients.js";
 import { deploymentManifest } from "./config.js";
-import { db, getSyncHealthState, patchSyncHealthState } from "./db.js";
+import { getSyncHealthState, patchSyncHealthState, withTransaction } from "./db.js";
 import { recomputeUserRoleStats, recomputeUserRoleStatsFromReadModels } from "./reputation.js";
 import { clearDerivedReadModels, getMetadataCache, insertEvent, listAllEvents, listKnownEscrows, listMetadataCache, upsertEscrow, upsertMetadataCache, upsertMilestone } from "./repository.js";
 import { type MetadataCacheRow, type VerifiedMetadata, deriveMetadataTruth, loadAndVerifyMetadata } from "./metadata.js";
@@ -148,7 +148,7 @@ async function populateMetadataCacheForEscrows(
 
   for (const metadataHash of pendingHashes) {
     const result = await activeMetadataLoader(metadataUrl, metadataHash);
-    upsertMetadataCache({
+    await upsertMetadataCache({
       metadataHash,
       metadataUrl: result.metadataUrl,
       verified: result.verified,
@@ -171,7 +171,7 @@ const dealCompletedStatus = 2;
 const dealCancelledStatus = 3;
 
 export async function syncIndexer() {
-  const syncBeforeRun = getSyncHealthState();
+  const syncBeforeRun = await getSyncHealthState();
   const nowIso = new Date().toISOString();
 
   let discoveredHead = syncBeforeRun.chainHeadSeen;
@@ -188,7 +188,7 @@ export async function syncIndexer() {
       );
     }
 
-    patchSyncHealthState({
+    await patchSyncHealthState({
       lastAttemptedBlock: discoveredHead,
       lastAttemptedAt: nowIso,
       chainHeadSeen: discoveredHead,
@@ -200,23 +200,23 @@ export async function syncIndexer() {
 
     const discoveredLogs = await discoverLogs(syncBeforeRun.lastSuccessfulBlock);
 
-    patchSyncHealthState({ phase: "persist_events", status: "syncing" });
-    const insertedEventCount = persistEvents(discoveredLogs);
+    await patchSyncHealthState({ phase: "persist_events", status: "syncing" });
+    const insertedEventCount = await persistEvents(discoveredLogs);
 
-    patchSyncHealthState({ phase: "rebuild_projections", status: "rebuilding" });
+    await patchSyncHealthState({ phase: "rebuild_projections", status: "rebuilding" });
     const rebuildResult = await rebuildProjectionsFromEvents(discoveredHead, true);
 
-    patchSyncHealthState({ phase: "persist_outcome", status: "syncing" });
-    persistSuccessfulOutcome(discoveredHead, rebuildResult.degradedError);
+    await patchSyncHealthState({ phase: "persist_outcome", status: "syncing" });
+    await persistSuccessfulOutcome(discoveredHead, rebuildResult.degradedError);
 
     return {
-      escrowsIndexed: listKnownEscrows(activePublicClient.chain.id).length,
+      escrowsIndexed: (await listKnownEscrows(activePublicClient.chain.id)).length,
       lastSyncedBlock: discoveredHead.toString(),
       insertedEventCount,
       replayedEventCount: rebuildResult.replayedEventCount,
     } satisfies SyncSummary;
   } catch (error) {
-    patchSyncHealthState({
+    await patchSyncHealthState({
       chainHeadSeen: discoveredHead,
       lagBlocks: clampLag(discoveredHead, syncBeforeRun.lastSuccessfulBlock),
       status: "failed",
@@ -228,10 +228,10 @@ export async function syncIndexer() {
 }
 
 export async function rebuildIndexerFromPersistedEvents() {
-  const syncBeforeRun = getSyncHealthState();
+  const syncBeforeRun = await getSyncHealthState();
   const nowIso = new Date().toISOString();
 
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastAttemptedBlock: syncBeforeRun.lastSuccessfulBlock,
     lastAttemptedAt: nowIso,
     chainHeadSeen: syncBeforeRun.chainHeadSeen,
@@ -244,17 +244,17 @@ export async function rebuildIndexerFromPersistedEvents() {
   try {
     const rebuildResult = await rebuildProjectionsFromEvents(syncBeforeRun.lastSuccessfulBlock);
 
-    patchSyncHealthState({ phase: "persist_outcome", status: "syncing" });
-    persistSuccessfulOutcome(syncBeforeRun.lastSuccessfulBlock, rebuildResult.degradedError);
+    await patchSyncHealthState({ phase: "persist_outcome", status: "syncing" });
+    await persistSuccessfulOutcome(syncBeforeRun.lastSuccessfulBlock, rebuildResult.degradedError);
 
     return {
-      escrowsIndexed: listKnownEscrows(activePublicClient.chain.id).length,
+      escrowsIndexed: (await listKnownEscrows(activePublicClient.chain.id)).length,
       lastSyncedBlock: syncBeforeRun.lastSuccessfulBlock.toString(),
       insertedEventCount: 0,
       replayedEventCount: rebuildResult.replayedEventCount,
     } satisfies SyncSummary;
   } catch (error) {
-    patchSyncHealthState({
+    await patchSyncHealthState({
       status: "failed",
       lastError: sanitizeSyncError(error),
       lagBlocks: clampLag(syncBeforeRun.chainHeadSeen, syncBeforeRun.lastSuccessfulBlock),
@@ -307,7 +307,7 @@ async function discoverLogs(fromBlockExclusive: bigint) {
     });
   }
 
-  const knownEscrows = [...new Set([...listKnownEscrows(activePublicClient.chain.id), ...discoveredEscrows])];
+  const knownEscrows = [...new Set([...(await listKnownEscrows(activePublicClient.chain.id)), ...discoveredEscrows])];
 
   const decodedEscrowLogs: DecodedLog[] = [];
 
@@ -351,10 +351,10 @@ async function discoverLogs(fromBlockExclusive: bigint) {
   return [...decodedFactoryLogs, ...decodedEscrowLogs];
 }
 
-function persistEvents(logs: DecodedLog[]) {
-  const persist = db.transaction((entries: DecodedLog[]) => {
-    for (const entry of entries) {
-      insertEvent({
+async function persistEvents(logs: DecodedLog[]) {
+  await withTransaction(async () => {
+    for (const entry of logs) {
+      await insertEvent({
         chainId: entry.chainId,
         escrowAddress: entry.escrowAddress,
         blockNumber: entry.blockNumber,
@@ -367,7 +367,6 @@ function persistEvents(logs: DecodedLog[]) {
     }
   });
 
-  persist(logs);
   return logs.length;
 }
 
@@ -375,11 +374,11 @@ async function rebuildProjectionsFromEvents(
   updatedAtBlock: bigint,
   populateMetadata = false
 ): Promise<{ replayedEventCount: number; degradedError: string | null }> {
-  clearDerivedReadModels();
+  await clearDerivedReadModels();
 
-  const eventRows = listAllEvents(activePublicClient.chain.id);
+  const eventRows = await listAllEvents(activePublicClient.chain.id);
   const rebuildEscrows = new Map<string, RebuildEscrow>();
-  let metadataCache = listMetadataCache();
+  let metadataCache = await listMetadataCache();
 
   for (const row of eventRows) {
     const envelope = parseEventEnvelope(row);
@@ -400,20 +399,20 @@ async function rebuildProjectionsFromEvents(
   // Restart replay (rebuildIndexerFromPersistedEvents) stays a pure projection
   // rebuild without external IO; only live syncs fetch metadata.
   if (populateMetadata && (await populateMetadataCacheForEscrows(rebuildEscrows, metadataCache, updatedAtBlock.toString()))) {
-    metadataCache = listMetadataCache();
+    metadataCache = await listMetadataCache();
   }
 
   const metadataErrorByHash = new Map<string, string>();
 
   for (const escrow of rebuildEscrows.values()) {
-    const metadataPayload = readMetadataPayload(escrow.metadataHash, metadataCache);
+    const metadataPayload = await readMetadataPayload(escrow.metadataHash, metadataCache);
     if (metadataPayload.error) {
       metadataErrorByHash.set(escrow.metadataHash, metadataPayload.error);
     }
 
     const milestones = [...escrow.milestones.values()].sort((a, b) => a.milestoneId - b.milestoneId);
 
-    upsertEscrow({
+    await upsertEscrow({
       chainId: activePublicClient.chain.id,
       address: escrow.address,
       buyerAddress: escrow.buyerAddress,
@@ -440,7 +439,7 @@ async function rebuildProjectionsFromEvents(
           )
         : null;
 
-      upsertMilestone({
+      await upsertMilestone({
         chainId: activePublicClient.chain.id,
         escrowAddress: escrow.address,
         milestoneId: milestone.milestoneId,
@@ -467,13 +466,13 @@ async function rebuildProjectionsFromEvents(
 
     degradedError = `metadata verification degraded: ${message}`;
 
-    patchSyncHealthState({
+    await patchSyncHealthState({
       status: "stale",
       lastError: degradedError,
     });
   }
 
-  recomputeUserRoleStatsFromReadModels({
+  await recomputeUserRoleStatsFromReadModels({
     escrows: [...rebuildEscrows.values()],
     milestones: [...rebuildEscrows.values()].flatMap((escrow) => [...escrow.milestones.values()]),
     updatedAtBlock: updatedAtBlock.toString(),
@@ -485,15 +484,15 @@ async function rebuildProjectionsFromEvents(
   };
 }
 
-function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | null) {
+async function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | null) {
   // Defense in depth against lagging load-balanced RPC nodes: the sync cursor
   // never moves backwards, regardless of which code path produced the block.
   // A wiped database legitimately resets it to 0 and is unaffected by this floor.
-  const previousCursor = getSyncHealthState().lastSuccessfulBlock;
+  const previousCursor = (await getSyncHealthState()).lastSuccessfulBlock;
   const flooredBlock = latestBlock > previousCursor ? latestBlock : previousCursor;
 
   const nowIso = new Date().toISOString();
-  patchSyncHealthState({
+  await patchSyncHealthState({
     lastSuccessfulBlock: flooredBlock,
     lastSuccessfulAt: nowIso,
     chainHeadSeen: flooredBlock,
@@ -504,7 +503,7 @@ function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | n
   });
 
   // Keep existing SQL-based implementation in sync until all callers migrate.
-  recomputeUserRoleStats(flooredBlock.toString());
+  await recomputeUserRoleStats(flooredBlock.toString());
 }
 
 // Upper bound on milestones materialized per escrow. The factory does not cap
@@ -725,11 +724,11 @@ function parseEventEnvelope(row: {
   } satisfies ParsedEventEnvelope;
 }
 
-function readMetadataPayload(
+async function readMetadataPayload(
   metadataHash: string,
   rows: Array<{ metadata_hash: string; metadata_url: string; verified: number; payload_json: string | null; error: string | null; updated_at_block: string }>
-): { payload: Record<string, unknown> | null; error: string | null } {
-  const row = rows.find((item) => item.metadata_hash === metadataHash) ?? getMetadataCache(metadataHash);
+): Promise<{ payload: Record<string, unknown> | null; error: string | null }> {
+  const row = rows.find((item) => item.metadata_hash === metadataHash) ?? (await getMetadataCache(metadataHash));
   const truth = deriveMetadataTruth(metadataHash, row);
 
   return {

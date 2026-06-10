@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { deploymentManifest } from "./config.js";
-import { db } from "./db.js";
+import { dbExec, dbRun } from "./db.js";
 import { recomputeUserRoleStats } from "./reputation.js";
 import { getUserRoleStats } from "./repository.js";
 
@@ -14,13 +14,13 @@ const ALT_SELLER = "0xseller00000000000000000000000000000000002";
 const ALT_ARBITER = "0xarbiter000000000000000000000000000000002";
 const ZERO_HASH = "0x0000000000000000000000000000000000000000000000000000000000000000";
 
-function resetReadModels() {
-  db.exec("DELETE FROM user_role_stats;");
-  db.exec("DELETE FROM milestones;");
-  db.exec("DELETE FROM escrows;");
+async function resetReadModels() {
+  await dbExec("DELETE FROM user_role_stats;");
+  await dbExec("DELETE FROM milestones;");
+  await dbExec("DELETE FROM escrows;");
 }
 
-function insertEscrow(input: {
+async function insertEscrow(input: {
   chainId?: number;
   address: string;
   buyer: string;
@@ -32,7 +32,7 @@ function insertEscrow(input: {
   milestoneCount?: number;
   currentMilestoneIndex?: number;
 }) {
-  db.prepare(
+  await dbRun(
     `
       INSERT INTO escrows (
         chain_id,
@@ -53,29 +53,30 @@ function insertEscrow(input: {
         created_at_block,
         updated_at_block
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(
-    input.chainId ?? deploymentManifest.chain.chainId,
-    input.address,
-    input.buyer,
-    input.seller,
-    input.arbiter,
-    "0xusdc",
-    ZERO_HASH,
-    input.milestoneCount ?? 3,
-    input.dealStatus,
-    input.currentMilestoneIndex ?? 0,
-    null,
-    "0",
-    input.totalReleasedToSeller,
-    input.totalRefundedToBuyer,
-    "0",
-    "1",
-    "1"
+    `,
+    [
+      input.chainId ?? deploymentManifest.chain.chainId,
+      input.address,
+      input.buyer,
+      input.seller,
+      input.arbiter,
+      "0xusdc",
+      ZERO_HASH,
+      input.milestoneCount ?? 3,
+      input.dealStatus,
+      input.currentMilestoneIndex ?? 0,
+      null,
+      "0",
+      input.totalReleasedToSeller,
+      input.totalRefundedToBuyer,
+      "0",
+      "1",
+      "1",
+    ]
   );
 }
 
-function insertMilestone(input: {
+async function insertMilestone(input: {
   chainId?: number;
   escrowAddress: string;
   milestoneId: number;
@@ -85,7 +86,7 @@ function insertMilestone(input: {
   buyerAward: string;
   sellerAward: string;
 }) {
-  db.prepare(
+  await dbRun(
     `
       INSERT INTO milestones (
         chain_id,
@@ -103,29 +104,30 @@ function insertMilestone(input: {
         metadata_title,
         metadata_description
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `
-  ).run(
-    input.chainId ?? deploymentManifest.chain.chainId,
-    input.escrowAddress,
-    input.milestoneId,
-    input.amount,
-    input.status,
-    432000,
-    "1",
-    "2",
-    ZERO_HASH,
-    input.disputeHash ?? ZERO_HASH,
-    input.buyerAward,
-    input.sellerAward,
-    null,
-    null
+    `,
+    [
+      input.chainId ?? deploymentManifest.chain.chainId,
+      input.escrowAddress,
+      input.milestoneId,
+      input.amount,
+      input.status,
+      432000,
+      "1",
+      "2",
+      ZERO_HASH,
+      input.disputeHash ?? ZERO_HASH,
+      input.buyerAward,
+      input.sellerAward,
+      null,
+      null,
+    ]
   );
 }
 
-test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats from replayable rows", () => {
-  resetReadModels();
+test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats from replayable rows", async () => {
+  await resetReadModels();
 
-  insertEscrow({
+  await insertEscrow({
     address: "0xescrow1",
     buyer: BUYER,
     seller: SELLER,
@@ -135,7 +137,7 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
     totalRefundedToBuyer: "400000000",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow1",
     milestoneId: 0,
     amount: "1000000000",
@@ -144,7 +146,7 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
     sellerAward: "1000000000",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow1",
     milestoneId: 1,
     amount: "1000000000",
@@ -154,7 +156,7 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
     sellerAward: "600000000",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow1",
     milestoneId: 2,
     amount: "500000000",
@@ -164,9 +166,9 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
     sellerAward: "0",
   });
 
-  recomputeUserRoleStats("100");
+  await recomputeUserRoleStats("100");
 
-  const buyerStats = getUserRoleStats(BUYER).find((item) => item.role === "buyer");
+  const buyerStats = (await getUserRoleStats(BUYER)).find((item) => item.role === "buyer");
   assert.ok(buyerStats);
   assert.equal(buyerStats.completed_deals_count, 1);
   assert.equal(buyerStats.dispute_count, 2);
@@ -176,7 +178,7 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
   assert.equal(buyerStats.unresolved_dispute_count, 0);
   assert.equal(buyerStats.dispute_split_count, 0);
 
-  const sellerStats = getUserRoleStats(SELLER).find((item) => item.role === "seller");
+  const sellerStats = (await getUserRoleStats(SELLER)).find((item) => item.role === "seller");
   assert.ok(sellerStats);
   assert.equal(sellerStats.completed_deals_count, 1);
   assert.equal(sellerStats.completed_milestones_count, 2);
@@ -187,7 +189,7 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
   assert.equal(sellerStats.unresolved_dispute_count, 0);
   assert.equal(sellerStats.dispute_split_count, 0);
 
-  const arbiterStats = getUserRoleStats(ARBITER).find((item) => item.role === "arbiter");
+  const arbiterStats = (await getUserRoleStats(ARBITER)).find((item) => item.role === "arbiter");
   assert.ok(arbiterStats);
   assert.equal(arbiterStats.completed_deals_count, 1);
   assert.equal(arbiterStats.dispute_count, 2);
@@ -197,10 +199,10 @@ test("recomputeUserRoleStats derives additive buyer/seller/arbiter dispute stats
   assert.equal(arbiterStats.total_volume, "1500000000");
 });
 
-test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out of win counts", () => {
-  resetReadModels();
+test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out of win counts", async () => {
+  await resetReadModels();
 
-  insertEscrow({
+  await insertEscrow({
     address: "0xescrow2",
     buyer: BUYER,
     seller: SELLER,
@@ -210,7 +212,7 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
     totalRefundedToBuyer: "0",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow2",
     milestoneId: 0,
     amount: "500000000",
@@ -220,7 +222,7 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
     sellerAward: "100000000",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow2",
     milestoneId: 1,
     amount: "500000000",
@@ -230,9 +232,9 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
     sellerAward: "0",
   });
 
-  recomputeUserRoleStats("101");
+  await recomputeUserRoleStats("101");
 
-  const buyerStats = getUserRoleStats(BUYER).find((item) => item.role === "buyer");
+  const buyerStats = (await getUserRoleStats(BUYER)).find((item) => item.role === "buyer");
   assert.ok(buyerStats);
   assert.equal(buyerStats.dispute_count, 2);
   assert.equal(buyerStats.dispute_wins_count, 0);
@@ -241,7 +243,7 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
   assert.equal(buyerStats.unresolved_dispute_count, 1);
   assert.equal(buyerStats.dispute_split_count, 0);
 
-  const sellerStats = getUserRoleStats(SELLER).find((item) => item.role === "seller");
+  const sellerStats = (await getUserRoleStats(SELLER)).find((item) => item.role === "seller");
   assert.ok(sellerStats);
   assert.equal(sellerStats.dispute_count, 2);
   assert.equal(sellerStats.dispute_wins_count, 0);
@@ -250,7 +252,7 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
   assert.equal(sellerStats.unresolved_dispute_count, 1);
   assert.equal(sellerStats.dispute_split_count, 0);
 
-  const arbiterStats = getUserRoleStats(ARBITER).find((item) => item.role === "arbiter");
+  const arbiterStats = (await getUserRoleStats(ARBITER)).find((item) => item.role === "arbiter");
   assert.ok(arbiterStats);
   assert.equal(arbiterStats.dispute_count, 2);
   assert.equal(arbiterStats.resolved_dispute_count, 1);
@@ -258,10 +260,10 @@ test("recomputeUserRoleStats keeps unresolved or ambiguous dispute outcomes out 
   assert.equal(arbiterStats.dispute_split_count, 0);
 });
 
-test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute context and preserves role isolation", () => {
-  resetReadModels();
+test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute context and preserves role isolation", async () => {
+  await resetReadModels();
 
-  insertEscrow({
+  await insertEscrow({
     address: "0xescrow3",
     buyer: BUYER,
     seller: SELLER,
@@ -272,7 +274,7 @@ test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute 
     milestoneCount: 2,
   });
 
-  insertEscrow({
+  await insertEscrow({
     address: "0xescrow4",
     buyer: ALT_BUYER,
     seller: ALT_SELLER,
@@ -283,7 +285,7 @@ test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute 
     milestoneCount: 1,
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow3",
     milestoneId: 0,
     amount: "700000000",
@@ -293,7 +295,7 @@ test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute 
     sellerAward: "600000000",
   });
 
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow3",
     milestoneId: 1,
     amount: "200000000",
@@ -304,7 +306,7 @@ test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute 
   });
 
   // missing escrow row for this milestone should never produce stats for any role
-  insertMilestone({
+  await insertMilestone({
     escrowAddress: "0xescrow-missing",
     milestoneId: 0,
     amount: "900000000",
@@ -314,39 +316,39 @@ test("recomputeUserRoleStats ignores malformed/zero-hash/missing-escrow dispute 
     sellerAward: "0",
   });
 
-  recomputeUserRoleStats("102");
+  await recomputeUserRoleStats("102");
 
-  const buyerStats = getUserRoleStats(BUYER).find((item) => item.role === "buyer");
+  const buyerStats = (await getUserRoleStats(BUYER)).find((item) => item.role === "buyer");
   assert.ok(buyerStats);
   assert.equal(buyerStats.dispute_count, 1, "zero-hash dispute context must not increment dispute counters");
   assert.equal(buyerStats.dispute_wins_count, 0);
   assert.equal(buyerStats.dispute_losses_count, 0);
   assert.equal(buyerStats.dispute_split_count, 1);
 
-  const sellerStats = getUserRoleStats(SELLER).find((item) => item.role === "seller");
+  const sellerStats = (await getUserRoleStats(SELLER)).find((item) => item.role === "seller");
   assert.ok(sellerStats);
   assert.equal(sellerStats.dispute_count, 1);
   assert.equal(sellerStats.dispute_wins_count, 0);
   assert.equal(sellerStats.dispute_losses_count, 0);
   assert.equal(sellerStats.dispute_split_count, 1);
 
-  const arbiterStats = getUserRoleStats(ARBITER).find((item) => item.role === "arbiter");
+  const arbiterStats = (await getUserRoleStats(ARBITER)).find((item) => item.role === "arbiter");
   assert.ok(arbiterStats);
   assert.equal(arbiterStats.dispute_count, 1);
   assert.equal(arbiterStats.dispute_split_count, 1);
   assert.equal(arbiterStats.total_volume, "200000000");
 
-  const altBuyerStats = getUserRoleStats(ALT_BUYER).find((item) => item.role === "buyer");
+  const altBuyerStats = (await getUserRoleStats(ALT_BUYER)).find((item) => item.role === "buyer");
   assert.ok(altBuyerStats);
   assert.equal(altBuyerStats.completed_deals_count, 1);
   assert.equal(altBuyerStats.dispute_count, 0);
 
-  const altSellerStats = getUserRoleStats(ALT_SELLER).find((item) => item.role === "seller");
+  const altSellerStats = (await getUserRoleStats(ALT_SELLER)).find((item) => item.role === "seller");
   assert.ok(altSellerStats);
   assert.equal(altSellerStats.completed_deals_count, 1);
   assert.equal(altSellerStats.dispute_count, 0);
 
-  const altArbiterStats = getUserRoleStats(ALT_ARBITER).find((item) => item.role === "arbiter");
+  const altArbiterStats = (await getUserRoleStats(ALT_ARBITER)).find((item) => item.role === "arbiter");
   assert.ok(altArbiterStats);
   assert.equal(altArbiterStats.completed_deals_count, 1);
   assert.equal(altArbiterStats.dispute_count, 0);
