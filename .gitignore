@@ -57,3 +57,5 @@ deployments/rehearsal-local/browser-evidence/playwright-output/
 deployments/staging-base-sepolia/recovery-verification.json
 deployments/staging-base-sepolia/operability-verification.json
 contracts/broadcast/**/dry-run/
+deployments/staging-base-sepolia/journey-verification.json
+deployments/staging-base-sepolia/browser-evidence/playwright-output/

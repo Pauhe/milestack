@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "environment": "staging-base-sepolia",
+  "generatedAt": "2026-06-10T12:48:12.457Z",
+  "baseTimestamp": "2026-06-10T12:48:12.457Z",
+  "defaults": {
+    "reviewWindowSeconds": 432000,
+    "metadataVisibility": "public"
+  },
+  "participants": {
+    "buyer": "0xb74d068b380a3515f1b6e6faf9a9419b39c3626d",
+    "seller": "0x5540bf12e0636be057e6bf311e6c4855861b1e48",
+    "arbiter": "0x77723f8a0aae4df2c6ab854d80d01ea8765e5793",
+    "token": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+    "feeRecipient": "0x3e4f13a67243ead09652c9d9f803b5fdc54ca097"
+  },
+  "journeys": {
+    "happyPath": {
+      "escrowAddress": "0x6B04875773118C737B99f77Ce05aAa0c1Fff4D8B",
+      "dealId": "staging-happy-001",
+      "milestoneId": 0,
+      "events": [
+        "EscrowCreated",
+        "MilestoneFunded",
+        "MilestoneSubmitted",
+        "MilestoneClaimed",
+        "MilestoneApproved"
+      ]
+    },
+    "timeoutPath": {
+      "escrowAddress": "0x4DB3F2A6D0431627f5e5A8F348Cf198eB3e53A18",
+      "dealId": "staging-timeout-001",
+      "milestoneId": 0,
+      "events": [
+        "EscrowCreated",
+        "MilestoneFunded",
+        "MilestoneSubmitted",
+        "MilestoneClaimed"
+      ]
+    },
+    "disputePath": {
+      "escrowAddress": "0xeEC5DC388Fc9Bbc7d8aF8291E341e61F9A554615",
+      "dealId": "staging-dispute-001",
+      "milestoneId": 0,
+      "events": [
+        "EscrowCreated",
+        "MilestoneFunded",
+        "MilestoneSubmitted",
+        "MilestoneDisputed",
+        "DisputeResolved"
+      ]
+    }
+  }
+}

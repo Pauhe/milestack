@@ -163,7 +163,7 @@ with recovery.open("r", encoding="utf-8") as f:
 if payload.get("ok") is not True:
     raise SystemExit("recovery artifact not ok=true")
 
-for field in ["failurePhase", "failureReason", "healthSnapshots", "phases", "skippedRehearsalPhases"]:
+for field in ["failurePhase", "failureReason", "healthSnapshots", "phases", "portNotes"]:
     if field not in payload:
         raise SystemExit(f"recovery artifact missing {field}")
 
@@ -204,44 +204,57 @@ root = Path(os.environ["ROOT_DIR"])
 recovery = root / os.environ["RECOVERY_RESULT_PATH"]
 
 max_lag = int(os.environ["ABORT_MAX_LAG_BLOCKS"])
-required_status = os.environ["ABORT_REQUIRE_SYNC_STATUS"].strip().lower()
 max_nonfresh = int(os.environ["ABORT_MAX_NONFRESH_SNAPSHOTS"])
 
 with recovery.open("r", encoding="utf-8") as f:
     payload = json.load(f)
 
 health = payload["healthSnapshots"]
-after_sync = health["afterRecovery"]["sync"]
 
+
+def is_settled(sync):
+    if not isinstance(sync, dict):
+        return False
+    fresh_ok = (
+        sync.get("freshness") == "fresh"
+        and sync.get("degraded") is False
+        and str(sync.get("status", "")).lower() == "healthy"
+    )
+    metadata_stale_ok = (
+        sync.get("freshness") == "stale"
+        and str(sync.get("status", "")).lower() == "stale"
+        and str(sync.get("lagBlocks", "1")) == "0"
+        and "metadata verification degraded" in str(sync.get("lastError") or "")
+    )
+    return fresh_ok or metadata_stale_ok
+
+
+after_sync = health["afterRecovery"]["sync"]
 freshness = str(after_sync["freshness"])
 status = str(after_sync["status"]).lower()
-degraded = bool(after_sync["degraded"])
 lag_blocks = int(str(after_sync["lagBlocks"]))
 
-if freshness != "fresh":
-    raise SystemExit(f"abort threshold breached: afterRecovery freshness={freshness} requires fresh")
-
-if degraded:
-    raise SystemExit("abort threshold breached: afterRecovery degraded=true")
+if not is_settled(after_sync):
+    raise SystemExit(
+        "abort threshold breached: afterRecovery not settled "
+        f"(freshness={freshness} status={status} lagBlocks={lag_blocks} lastError={str(after_sync.get('lastError'))[:120]})"
+    )
 
 if lag_blocks > max_lag:
     raise SystemExit(f"abort threshold breached: lagBlocks={lag_blocks} threshold={max_lag}")
 
-if required_status and status != required_status:
-    raise SystemExit(f"abort threshold breached: status={status} required={required_status}")
-
-nonfresh = 0
+unsettled = 0
 for name in ["beforeRestart", "duringRecovery", "afterRecovery"]:
     snap = health.get(name)
     sync = snap.get("sync") if isinstance(snap, dict) else None
-    if not isinstance(sync, dict) or str(sync.get("freshness", "")) != "fresh":
-        nonfresh += 1
+    if not is_settled(sync):
+        unsettled += 1
 
-if nonfresh > max_nonfresh:
-    raise SystemExit(f"abort threshold breached: nonFreshSnapshots={nonfresh} threshold={max_nonfresh}")
+if unsettled > max_nonfresh:
+    raise SystemExit(f"abort threshold breached: unsettledSnapshots={unsettled} threshold={max_nonfresh}")
 
 print(
-    f"[verify-staging-s03] abort-threshold=pass detail=freshness={freshness} degraded={degraded} status={status} lagBlocks={lag_blocks} nonFreshSnapshots={nonfresh}"
+    f"[verify-staging-s03] abort-threshold=pass detail=freshness={freshness} status={status} lagBlocks={lag_blocks} unsettledSnapshots={unsettled}"
 )
 PY
 then
@@ -249,33 +262,109 @@ then
 fi
 phase_end "abort-threshold-check" "complete" "abort thresholds satisfied"
 
-phase_begin "web-staging-config"
-(
-  cd "${ROOT_DIR}/web"
-  NEXT_PUBLIC_DEPLOYMENT_ENV="${DEPLOY_ENVIRONMENT}" \
-  NEXT_PUBLIC_CHAIN_ID="${CHAIN_ID}" \
-  NEXT_PUBLIC_BACKEND_URL="${BACKEND_URL}" \
-  PORT="${WEB_PORT}" \
-  npm run dev
-) >"${WEB_LOG_PATH}" 2>&1 &
-MANAGED_WEB_PID=$!
+phase_begin "journey-artifact-check"
+JOURNEY_ARTIFACT="${ROOT_DIR}/deployments/${DEPLOY_ENVIRONMENT}/journey-verification.json"
+if [[ -f "${JOURNEY_ARTIFACT}" ]]; then
+  if ! JOURNEY_ARTIFACT="${JOURNEY_ARTIFACT}" python3 - <<'PY'
+import json
+import os
 
+with open(os.environ["JOURNEY_ARTIFACT"], "r", encoding="utf-8") as f:
+    payload = json.load(f)
+
+if payload.get("ok") is not True:
+    raise SystemExit("journey artifact not ok=true")
+
+execute = payload.get("execute")
+if not isinstance(execute, dict):
+    raise SystemExit("journey artifact missing execute payload")
+
+required_execute = {
+    "happyPath": ["escrowAddress", "submitTxHash", "approveTxHash"],
+    "timeoutPath": ["escrowAddress", "submitTxHash", "claimTxHash"],
+    "disputePath": ["escrowAddress", "submitTxHash", "openDisputeTxHash", "resolveDisputeTxHash"],
+}
+for route, fields in required_execute.items():
+    node = execute.get(route)
+    if not isinstance(node, dict):
+        raise SystemExit(f"journey execute missing {route}")
+    for field in fields:
+        value = node.get(field)
+        if not isinstance(value, str) or not value.startswith("0x"):
+            raise SystemExit(f"journey execute {route}.{field} malformed")
+
+print("[verify-staging-s03] journey-artifact=pass detail=all three journeys executed with on-chain tx evidence")
+PY
+  then
+    fail_gate "journey-artifact-check" "journey verification artifact invalid"
+  fi
+  phase_end "journey-artifact-check" "complete" "journey execution artifact validated"
+else
+  phase_end "journey-artifact-check" "complete" "skipped: journeys not seeded yet (run scripts/seed-staging-journeys.ts)"
+fi
+
+phase_begin "web-staging-config"
 web_ok=0
-for ((i=1; i<=120; i++)); do
-  if curl --fail --silent --show-error "${WEB_URL}" >/dev/null 2>&1; then
-    web_ok=1
-    break
-  fi
-  if ! kill -0 "${MANAGED_WEB_PID}" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
+# Next 16 refuses a second dev server per project dir, so reuse a staging web
+# that is already serving (the persistent stand-up instance) when present.
+if curl --fail --silent --show-error "${WEB_URL}" >/dev/null 2>&1; then
+  web_ok=1
+else
+  (
+    cd "${ROOT_DIR}/web"
+    NEXT_PUBLIC_DEPLOYMENT_ENV="${DEPLOY_ENVIRONMENT}" \
+    NEXT_PUBLIC_CHAIN_ID="${CHAIN_ID}" \
+    NEXT_PUBLIC_BACKEND_URL="${BACKEND_URL}" \
+    PORT="${WEB_PORT}" \
+    npm run dev
+  ) >"${WEB_LOG_PATH}" 2>&1 &
+  MANAGED_WEB_PID=$!
+
+  for ((i=1; i<=120; i++)); do
+    if curl --fail --silent --show-error "${WEB_URL}" >/dev/null 2>&1; then
+      web_ok=1
+      break
+    fi
+    if ! kill -0 "${MANAGED_WEB_PID}" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+fi
 
 if [[ "${web_ok}" == "1" ]]; then
   phase_end "web-staging-config" "complete" "web served with chainId=${CHAIN_ID} env=${DEPLOY_ENVIRONMENT} log=${WEB_LOG_PATH}"
 else
   fail_gate "web-staging-config" "web did not serve with staging chain config log=${WEB_LOG_PATH}"
+fi
+
+phase_begin "browser-evidence"
+SEED_FILE="${ROOT_DIR}/deployments/${DEPLOY_ENVIRONMENT}/seeded-journeys.json"
+ARTIFACT_DIR="${STAGING_BROWSER_ARTIFACT_DIR:-${ROOT_DIR}/deployments/${DEPLOY_ENVIRONMENT}/browser-evidence}"
+if [[ -f "${SEED_FILE}" ]]; then
+  mkdir -p "${ARTIFACT_DIR}"
+  if (
+    cd "${ROOT_DIR}/web"
+    DEPLOY_ENVIRONMENT="${DEPLOY_ENVIRONMENT}" \
+    REHEARSAL_WEB_BASE_URL="${WEB_URL}" \
+    REHEARSAL_ARTIFACTS_DIR="${ARTIFACT_DIR}" \
+    npx playwright test tests/rehearsal-happy.spec.ts tests/rehearsal-timeout.spec.ts tests/rehearsal-dispute.spec.ts
+  ); then
+    missing=""
+    for required in happy-deal.png happy-milestone.png timeout-deal.png timeout-milestone.png dispute-dispute.png; do
+      if [[ ! -f "${ARTIFACT_DIR}/${required}" ]]; then
+        missing+=" ${required}"
+      fi
+    done
+    if [[ -n "${missing}" ]]; then
+      fail_gate "browser-evidence" "missing screenshots:${missing}"
+    fi
+    phase_end "browser-evidence" "complete" "deal-route specs passed and screenshots present in ${ARTIFACT_DIR}"
+  else
+    fail_gate "browser-evidence" "browser deal-route specs failed against staging web"
+  fi
+else
+  phase_end "browser-evidence" "complete" "skipped: journeys not seeded yet (run scripts/seed-staging-journeys.ts)"
 fi
 
 phase_begin "final-verdict"

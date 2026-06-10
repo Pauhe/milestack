@@ -44,16 +44,18 @@ deploys a mock mintable USDC and transacts from anvil's well-known funded keys.
 That is not executable on a live testnet, so the staging gates substitute:
 
 - `verify-staging-s02-recovery.sh`: on-chain factory truth (chain-id, bytecode,
-  constructor config vs manifest) → backend fresh start → fresh/healthy health
-  contract → kill + index-DB wipe → rebuild from Base Sepolia logs → fresh/healthy again.
+  constructor config vs manifest) → backend fresh start → settled health
+  contract → kill + index-DB wipe → rebuild from Base Sepolia logs → settled
+  again → seeded journey timelines replayed from chain truth.
 - `verify-staging-s03-operability.sh`: runs the recovery gate, validates the
-  artifact contract, applies fail-closed abort thresholds (freshness=fresh,
-  degraded=false, status=healthy, lag 0, ≤1 non-fresh snapshot — the
-  during-recovery one), and proves the web frontend serves with
-  `NEXT_PUBLIC_CHAIN_ID=84532` + `NEXT_PUBLIC_DEPLOYMENT_ENV=staging-base-sepolia`.
+  artifact contract, applies fail-closed abort thresholds (settled health, lag 0),
+  validates the journey execution artifact (on-chain tx evidence for all three
+  paths), proves the web frontend serves with `NEXT_PUBLIC_CHAIN_ID=84532` +
+  `NEXT_PUBLIC_DEPLOYMENT_ENV=staging-base-sepolia`, and runs the
+  happy/timeout/dispute browser specs with screenshot gating.
 
-Deal-journey + browser-evidence gates return once closed-alpha test deals are
-seeded (requires testnet USDC and funded actor wallets).
+The journey and browser phases self-skip (recorded in the phase log) when
+`seeded-journeys.json` does not exist yet.
 
 ## Launch sequence (run after the deployer has ETH)
 
@@ -77,14 +79,52 @@ cd web && NEXT_PUBLIC_DEPLOYMENT_ENV=staging-base-sepolia NEXT_PUBLIC_CHAIN_ID=8
   NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:4200 PORT=3200 npm run dev
 ```
 
+## Closed alpha (seeded 2026-06-10)
+
+Actor wallets (keys appended to `.env.staging-base-sepolia` by
+`scripts/generate-staging-actors.sh`; TESTNET ONLY):
+
+| Role | Address |
+|---|---|
+| Buyer | `0xB74d068B380a3515f1b6E6Faf9A9419b39c3626d` (funded with USDC) |
+| Seller | `0x5540bF12e0636be057E6Bf311e6c4855861B1e48` |
+| Arbiter | `0x77723f8a0AaE4Df2c6AB854d80d01eA8765e5793` |
+
+Seeded deals (`scripts/seed-staging-journeys.ts`, evidence in
+`seeded-journeys.json` + gitignored `journey-verification.json`):
+
+| Journey | Escrow | Outcome |
+|---|---|---|
+| happy | `0x6B04875773118C737B99f77Ce05aAa0c1Fff4D8B` | submit → approve, payout `buyer_approved` |
+| timeout | `0x4DB3F2A6D0431627f5e5A8F348Cf198eB3e53A18` | 120s review window expired on-chain, claim `seller_timeout_or_unresolved` |
+| dispute | `0xeEC5DC388Fc9Bbc7d8aF8291E341e61F9A554615` | dispute → arbiter split 40/60, resolved |
+
+Re-seed fresh deals any time with:
+`cd backend && ../scripts/with-staging-env.sh node --import tsx ../scripts/seed-staging-journeys.ts`
+
+### Staging health policy ("settled")
+
+The metadata enrichment pipeline is not built yet (`upsertMetadataCache` has no
+production caller), so as soon as any escrow is indexed the backend reports
+sync status `stale` with "metadata verification degraded" — by design, chain
+truth stays current. The staging gates therefore accept exactly two states and
+fail closed on everything else:
+
+1. `fresh` / `healthy` / not degraded (empty index), or
+2. `stale` with `lagBlocks=0` and `lastError` matching `metadata verification
+   degraded` (indexed escrows, current chain truth).
+
 ## Known limitations / follow-ups
 
 - **BaseScan verification needs an API key.** `forge verify-contract --verifier etherscan`
   against `sepolia.basescan.org` requires a (free) Etherscan API key; none is configured.
-  Sourcify verification is keyless and attempted instead.
+  Sourcify verification succeeded keyless (exact_match, creation + runtime).
 - **getLogs range headroom.** A fresh index rebuild scans from the deploy block.
   On publicnode the cap is 50k blocks (~27h of Base Sepolia). After that window a
   full DB-wipe recovery needs either chunked `getLogs` in `discoverLogs()` (todo)
   or a paid RPC.
-- **Closed alpha still needs:** testnet USDC on actor wallets, seeded test deals,
-  and the deal-journey/browser gates re-enabled against them.
+- **Public RPC head regression.** publicnode's load balancer was observed serving
+  a syncing node that reported chain head 1; the indexer now refuses to move its
+  sync cursor backwards (`backend/src/indexer.ts`).
+- **Metadata pipeline.** Building real metadata-cache population would lift the
+  staging health policy back to strict fresh/healthy.
