@@ -22,6 +22,7 @@ import { configuredChain } from "@/lib/chains";
 import { formatUsdc } from "@/lib/format";
 import { getDealStatusLabel, getMilestoneStatusLabel } from "@/lib/status";
 import { DealActions } from "@/components/deal-actions";
+import { PayoutClaimPanel } from "@/components/payout-claim-panel";
 import {
   WorkflowCallout,
   WorkflowFreshnessBanner,
@@ -354,6 +355,8 @@ export default async function DealOverviewPage({ params }: DealOverviewPageProps
           <p>No indexed timeline entries are available yet.</p>
         )}
       </article>
+
+      <PayoutClaimPanel escrowAddress={overview.address} />
 
       <DealActions
         overview={overview}

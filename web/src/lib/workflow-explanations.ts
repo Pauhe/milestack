@@ -158,6 +158,18 @@ export function getTimelineTruthExplanationCopy(input: TimelineTruthExplanationI
     return "Timeline truth note unavailable. MilestoneClaimed can reflect buyer approval payout or seller timeout claim, so attribution remains ambiguous without adjacent truth context.";
   }
 
+  if (input.eventType === "PayoutCredited") {
+    return "Funds were credited to the recipient's withdrawable balance on the escrow (pull-payment model). The recipient must call withdraw to receive USDC.";
+  }
+
+  if (input.eventType === "Withdrawn") {
+    return "The recipient withdrew their credited balance from the escrow to their own wallet.";
+  }
+
+  if (input.eventType === "MilestoneReclaimed") {
+    return "The buyer reclaimed escrowed funds for a funded milestone that was never submitted; the amount was credited to the buyer's withdrawable balance.";
+  }
+
   return "Timeline truth note unavailable from backend. Treat event attribution as conservative until truth context is present.";
 }
 

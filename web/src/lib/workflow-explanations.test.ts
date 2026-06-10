@@ -186,6 +186,36 @@ describe("getTimelineTruthExplanationCopy", () => {
     expect(copy).toContain("unavailable");
     expect(copy).toContain("conservative");
   });
+
+  it("explains PayoutCredited as a pull-payment credit when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "PayoutCredited",
+    });
+
+    expect(copy).toContain("withdrawable balance");
+    expect(copy).toContain("withdraw");
+  });
+
+  it("explains Withdrawn as a recipient self-withdrawal when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "Withdrawn",
+    });
+
+    expect(copy).toContain("withdrew");
+    expect(copy).toContain("escrow");
+  });
+
+  it("explains MilestoneReclaimed as a buyer reclaim when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "MilestoneReclaimed",
+    });
+
+    expect(copy).toContain("buyer");
+    expect(copy).toContain("reclaimed");
+  });
 });
 
 describe("getDealOverviewTrustExplanationCopy", () => {

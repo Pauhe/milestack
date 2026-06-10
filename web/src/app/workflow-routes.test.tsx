@@ -26,6 +26,10 @@ vi.mock("@/components/deal-actions", () => ({
   DealActions: () => <div data-testid="deal-actions-stub" />,
 }));
 
+vi.mock("@/components/payout-claim-panel", () => ({
+  PayoutClaimPanel: () => <div data-testid="payout-claim-panel-stub" />,
+}));
+
 vi.mock("@/components/milestone-actions", () => ({
   MilestoneActions: () => <div data-testid="milestone-actions-stub" />,
 }));
