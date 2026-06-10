@@ -16,19 +16,20 @@ fi
 
 mkdir -p "${ROOT_DIR}/deployments/${ENVIRONMENT}"
 
-pushd "${CONTRACTS_DIR}" >/dev/null
-forge script script/DeployEscrowFactory.s.sol:DeployEscrowFactory --private-key "$PRIVATE_KEY" --broadcast
-popd >/dev/null
-
-LATEST_RUN_DIR="$(ls -td "${CONTRACTS_DIR}/broadcast/DeployEscrowFactory.s.sol/${CHAIN_ID}"/* 2>/dev/null | head -n 1)"
-if [[ -z "${LATEST_RUN_DIR}" ]]; then
-  printf 'Could not find latest broadcast output for chain %s\n' "$CHAIN_ID" >&2
-  exit 1
+FORGE_RPC_ARGS=()
+if [[ -n "${RPC_URL:-}" ]]; then
+  FORGE_RPC_ARGS+=(--rpc-url "${RPC_URL}")
 fi
 
-LATEST_RUN_JSON="${LATEST_RUN_DIR}/run-latest.json"
+pushd "${CONTRACTS_DIR}" >/dev/null
+forge script script/DeployEscrowFactory.s.sol:DeployEscrowFactory --private-key "$PRIVATE_KEY" "${FORGE_RPC_ARGS[@]}" --broadcast
+popd >/dev/null
+
+# forge writes broadcast runs as files directly under the chain-id directory
+# (dry runs go to a dry-run/ subdirectory and must not be picked up here).
+LATEST_RUN_JSON="${CONTRACTS_DIR}/broadcast/DeployEscrowFactory.s.sol/${CHAIN_ID}/run-latest.json"
 if [[ ! -f "${LATEST_RUN_JSON}" ]]; then
-  printf 'Missing run-latest.json in %s\n' "${LATEST_RUN_DIR}" >&2
+  printf 'Missing broadcast output %s\n' "${LATEST_RUN_JSON}" >&2
   exit 1
 fi
 
@@ -58,6 +59,10 @@ if (!deployment?.contractAddress) {
   throw new Error("EscrowFactory deployment not found in broadcast output.");
 }
 
+const receipts = Array.isArray(runJson.receipts) ? runJson.receipts : [];
+const deploymentReceipt = receipts.find((item) => item.transactionHash === deployment.hash);
+const deploymentBlockNumber = deploymentReceipt?.blockNumber ? Number(deploymentReceipt.blockNumber) : 0;
+
 const manifest = {
   version: 1,
   environment,
@@ -66,7 +71,7 @@ const manifest = {
     name: chainName,
   },
   deployedAt: {
-    blockNumber: 0,
+    blockNumber: deploymentBlockNumber,
     timestamp: new Date().toISOString(),
     txHash: deployment.hash,
   },
@@ -88,6 +93,9 @@ const manifest = {
   artifacts: {
     commitSha: execSync("git rev-parse HEAD", { cwd: rootDir, encoding: "utf8" }).trim(),
     contractBuildId: path.basename(path.dirname(runJsonPath)),
+  },
+  frontend: {
+    defaultDealMetadataPath: "/demo/deal-metadata.json",
   },
 };
 
