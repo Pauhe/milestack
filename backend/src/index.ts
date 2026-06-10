@@ -4,7 +4,7 @@ import express from "express";
 import { getAddress } from "viem";
 
 import { backendConfig, deploymentManifest } from "./config.js";
-import { type SyncHealthState, getSyncHealthState } from "./db.js";
+import { type SyncHealthState, getSyncHealthState, patchSyncHealthState } from "./db.js";
 import { deriveEscrowOverviewSemantics, deriveMilestoneSemantics } from "./escrow-semantics.js";
 import { deriveActorDetails, deriveTimelineTruth, summarizeTimelineEvent } from "./indexer.js";
 import {
@@ -837,7 +837,18 @@ export const app = createApp();
 
 let syncTimer: ReturnType<typeof setInterval> | null = null;
 
+function seedSyncCursorFromManifest() {
+  const manifestDeployBlock = BigInt(deploymentManifest.deployedAt.blockNumber);
+  if (manifestDeployBlock > 0n && getSyncHealthState().lastSuccessfulBlock === 0n) {
+    // Public RPCs cap eth_getLogs ranges, so a fresh index must not scan from
+    // genesis. The factory cannot emit events before its deployment block.
+    patchSyncHealthState({ lastSuccessfulBlock: manifestDeployBlock - 1n });
+  }
+}
+
 export function startServer() {
+  seedSyncCursorFromManifest();
+
   void runSyncOnce().catch(() => {
     // Error state is reflected through persisted sync health and syncLoopState.
   });
