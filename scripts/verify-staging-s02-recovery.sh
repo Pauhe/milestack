@@ -15,15 +15,18 @@ DEPLOY_ENVIRONMENT="${DEPLOY_ENVIRONMENT:-staging-base-sepolia}"
 RPC_URL="${RPC_URL:-https://base-sepolia-rpc.publicnode.com}"
 BACKEND_PORT="${STAGING_BACKEND_PORT:-4200}"
 BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:${BACKEND_PORT}}"
-BACKEND_LOG_PATH="${STAGING_BACKEND_LOG_PATH:-/tmp/milestack-staging-backend.log}"
+# Scratch dir for logs/health snapshots. Overridable so the gate is re-runnable
+# by a different OS user (the prior run's /tmp files are owned by that user).
+STAGING_TMP_DIR="${STAGING_TMP_DIR:-/tmp}"
+BACKEND_LOG_PATH="${STAGING_BACKEND_LOG_PATH:-${STAGING_TMP_DIR}/milestack-staging-backend.log}"
 MANIFEST_PATH="${ROOT_DIR}/deployments/${DEPLOY_ENVIRONMENT}/manifest.json"
 RECOVERY_RESULT_PATH="${STAGING_RECOVERY_RESULT_PATH:-deployments/${DEPLOY_ENVIRONMENT}/recovery-verification.json}"
 FRESH_TIMEOUT_SECONDS="${STAGING_FRESH_TIMEOUT_SECONDS:-180}"
 FRESH_POLL_INTERVAL_SECONDS="${STAGING_FRESH_POLL_INTERVAL_SECONDS:-3}"
 
-BEFORE_HEALTH_FILE="/tmp/milestack-staging-s02-before-health.json"
-DURING_HEALTH_FILE="/tmp/milestack-staging-s02-during-health.json"
-AFTER_HEALTH_FILE="/tmp/milestack-staging-s02-after-health.json"
+BEFORE_HEALTH_FILE="${STAGING_TMP_DIR}/milestack-staging-s02-before-health.json"
+DURING_HEALTH_FILE="${STAGING_TMP_DIR}/milestack-staging-s02-during-health.json"
+AFTER_HEALTH_FILE="${STAGING_TMP_DIR}/milestack-staging-s02-after-health.json"
 
 PHASE_LOG=()
 PHASE_FAILED=""
