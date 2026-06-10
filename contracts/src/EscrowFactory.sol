@@ -277,9 +277,9 @@ contract EscrowFactory {
         }
 
         if (role == ParticipantRole.Seller) {
+            // SR-07: Cancel is buyer-only; not delegable to seller participants.
             return uint32(1 << uint8(AuthorityAction.Submit))
-                | uint32(1 << uint8(AuthorityAction.Claim))
-                | uint32(1 << uint8(AuthorityAction.Cancel));
+                | uint32(1 << uint8(AuthorityAction.Claim));
         }
 
         if (role == ParticipantRole.Arbiter) {

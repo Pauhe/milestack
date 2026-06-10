@@ -1114,7 +1114,9 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(uint256(draftEscrow.dealStatus()), uint256(DealStatus.Cancelled));
     }
 
-    function testSellerCanCancelRemainingUnfundedMilestonesAfterSettlement() public {
+    // SR-07: cancel is buyer-only. The seller can no longer unilaterally terminate
+    // remaining unfunded milestones; only the buyer can.
+    function testBuyerCanCancelRemainingUnfundedMilestonesAfterSettlement() public {
         MilestoneEscrow anotherEscrow = _deployEscrow();
 
         vm.prank(BUYER);
@@ -1129,7 +1131,13 @@ contract MilestoneEscrowSubmissionTest is Test {
         vm.prank(BUYER);
         anotherEscrow.approveMilestone(0);
 
+        // Seller may no longer cancel.
         vm.prank(SELLER);
+        vm.expectRevert(abi.encodeWithSelector(Unauthorized.selector));
+        anotherEscrow.cancelUnfundedMilestones();
+
+        // Buyer can.
+        vm.prank(BUYER);
         anotherEscrow.cancelUnfundedMilestones();
 
         Milestone memory milestone0 = anotherEscrow.getMilestone(0);
@@ -1155,7 +1163,7 @@ contract MilestoneEscrowSubmissionTest is Test {
         vm.prank(BUYER);
         anotherEscrow.approveMilestone(0);
 
-        vm.prank(SELLER);
+        vm.prank(BUYER);
         anotherEscrow.cancelUnfundedMilestones();
 
         vm.prank(BUYER);

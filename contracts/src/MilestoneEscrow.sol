@@ -474,13 +474,12 @@ contract MilestoneEscrow is ReentrancyGuard {
         }
 
         if (action == AuthorityAction.Cancel) {
-            bool buyerAuthorized =
-                _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
-            if (buyerAuthorized) {
-                return true;
-            }
-
-            return _isAuthorizedForRole(actor, dealConfig.seller, ParticipantRole.Seller, action);
+            // SR-07: cancellation of remaining unfunded milestones is buyer-only.
+            // Allowing the seller to cancel let either party unilaterally terminate
+            // the deal's future milestones without counterparty consent. Cancel only
+            // ever touches PendingFunding milestones (buyer's own un-committed funds),
+            // so it is properly a buyer prerogative.
+            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
         }
 
         return false;
@@ -525,9 +524,10 @@ contract MilestoneEscrow is ReentrancyGuard {
         }
 
         if (role == ParticipantRole.Seller) {
+            // SR-07: Cancel removed from the seller's delegable permissions; cancel
+            // is buyer-only (see _isAuthorized).
             return uint32(1 << uint8(AuthorityAction.Submit))
-                | uint32(1 << uint8(AuthorityAction.Claim))
-                | uint32(1 << uint8(AuthorityAction.Cancel));
+                | uint32(1 << uint8(AuthorityAction.Claim));
         }
 
         if (role == ParticipantRole.Arbiter) {
