@@ -38,7 +38,8 @@ contract MilestoneEscrowReclaimTest is Test {
 
     function setUp() public {
         token = new MockERC20();
-        escrow = new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), SUBMISSION_TIMEOUT);
+        escrow =
+            new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), SUBMISSION_TIMEOUT);
         token.mint(BUYER, 10_000e6);
         vm.prank(BUYER);
         token.approve(address(escrow), type(uint256).max);
@@ -89,6 +90,14 @@ contract MilestoneEscrowReclaimTest is Test {
         assertEq(uint8(m0.status), uint8(MilestoneStatus.Refunded));
         assertEq(m0.buyerAward, 1_000e6);
         assertEq(escrow.totalRefundedToBuyer(), 1_000e6);
+
+        // SR-02 pull payments: the refund is credited, not pushed.
+        assertEq(escrow.pendingWithdrawals(BUYER), 1_000e6);
+
+        vm.prank(BUYER);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(BUYER), 0);
         assertEq(token.balanceOf(BUYER), buyerBefore + 1_000e6, "buyer refunded in full, no fee");
         // Deal advanced to the next milestone.
         assertEq(escrow.currentMilestoneIndex(), 1);

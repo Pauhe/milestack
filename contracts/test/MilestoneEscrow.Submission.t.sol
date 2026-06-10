@@ -86,7 +86,7 @@ contract MilestoneEscrowInternalHarness is MilestoneEscrow {
 
 contract MilestoneEscrowSubmissionTest is Test {
     uint256 internal constant ACTIVE_DISPUTE_SLOT = 8;
-    uint256 internal constant MILESTONES_SLOT = 17;
+    uint256 internal constant MILESTONES_SLOT = 18;
     uint256 internal constant MILESTONE_STORAGE_STRIDE = 6;
 
     address internal constant BUYER = address(0xB0B);
@@ -332,6 +332,18 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(escrow.currentMilestoneIndex(), 1);
         assertEq(escrow.totalReleasedToSeller(), 990e6);
         assertEq(escrow.totalFeesCollected(), 10e6);
+
+        // SR-02 pull payments: the payout is credited, not pushed.
+        assertEq(escrow.pendingWithdrawals(SELLER), 990e6);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 10e6);
+
+        vm.prank(SELLER);
+        escrow.withdraw();
+        vm.prank(FEE_RECIPIENT);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
         assertEq(token.balanceOf(SELLER), 990e6);
         assertEq(token.balanceOf(FEE_RECIPIENT), 10e6);
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -495,11 +507,24 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(milestone.sellerAward, 1_000e6);
         assertEq(zeroFeeEscrow.totalReleasedToSeller(), 1_000e6);
         assertEq(zeroFeeEscrow.totalFeesCollected(), 0);
+
+        // SR-02 pull payments: seller credited in full, fee recipient gets no credit
+        // (zero credits are skipped entirely, so a fee-recipient withdraw would revert).
+        assertEq(zeroFeeEscrow.pendingWithdrawals(SELLER), 1_000e6);
+        assertEq(zeroFeeEscrow.pendingWithdrawals(FEE_RECIPIENT), 0);
+
+        vm.prank(SELLER);
+        zeroFeeEscrow.withdraw();
+
+        assertEq(zeroFeeEscrow.pendingWithdrawals(SELLER), 0);
         assertEq(token.balanceOf(SELLER), 1_000e6);
         assertEq(token.balanceOf(FEE_RECIPIENT), 0);
     }
 
-    function testApproveRevertsIfPayoutTransferFails() public {
+    // SR-02 pull payments: a recipient whose token transfers fail can no longer block
+    // settlement. Approval succeeds and records the credit; only that recipient's own
+    // withdraw() reverts, leaving the credit intact for a later retry.
+    function testApproveSucceedsWhenPayoutTransferWouldFailAndCreditSurvives() public {
         MockFailingTransferERC20 failingToken = new MockFailingTransferERC20();
 
         DealConfig memory config = DealConfig({
@@ -529,17 +554,24 @@ contract MilestoneEscrowSubmissionTest is Test {
         failingEscrow.submitMilestone(0, EVIDENCE_HASH);
 
         vm.prank(BUYER);
+        failingEscrow.approveMilestone(0);
+
+        Milestone memory milestone = failingEscrow.getMilestone(0);
+        assertEq(uint256(milestone.status), uint256(MilestoneStatus.PaidOut));
+        assertEq(failingEscrow.totalReleasedToSeller(), 990e6);
+        assertEq(failingEscrow.totalFeesCollected(), 10e6);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 990e6);
+        assertEq(failingEscrow.pendingWithdrawals(FEE_RECIPIENT), 10e6);
+
+        vm.prank(SELLER);
         vm.expectRevert(
             abi.encodeWithSelector(
                 SafeERC20.SafeERC20FailedOperation.selector, address(failingToken)
             )
         );
-        failingEscrow.approveMilestone(0);
+        failingEscrow.withdraw();
 
-        Milestone memory milestone = failingEscrow.getMilestone(0);
-        assertEq(uint256(milestone.status), uint256(MilestoneStatus.Submitted));
-        assertEq(failingEscrow.totalReleasedToSeller(), 0);
-        assertEq(failingEscrow.totalFeesCollected(), 0);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 990e6);
     }
 
     function testApproveRevertsIfActiveDisputeExists() public {
@@ -570,6 +602,18 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(escrow.currentMilestoneIndex(), 1);
         assertEq(escrow.totalReleasedToSeller(), 990e6);
         assertEq(escrow.totalFeesCollected(), 10e6);
+
+        // SR-02 pull payments: the payout is credited, not pushed.
+        assertEq(escrow.pendingWithdrawals(SELLER), 990e6);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 10e6);
+
+        vm.prank(SELLER);
+        escrow.withdraw();
+        vm.prank(FEE_RECIPIENT);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
         assertEq(token.balanceOf(SELLER), 990e6);
         assertEq(token.balanceOf(FEE_RECIPIENT), 10e6);
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -685,7 +729,9 @@ contract MilestoneEscrowSubmissionTest is Test {
         escrow.claimAfterReviewWindow(0);
     }
 
-    function testClaimRevertsIfPayoutTransferFails() public {
+    // SR-02 pull payments: the claim settles even when the seller's token transfers
+    // would fail; only the seller's own withdraw() reverts and the credit survives.
+    function testClaimSucceedsWhenPayoutTransferWouldFailAndCreditSurvives() public {
         MockFailingTransferERC20 failingToken = new MockFailingTransferERC20();
 
         DealConfig memory config = DealConfig({
@@ -718,17 +764,24 @@ contract MilestoneEscrowSubmissionTest is Test {
         vm.warp(submittedMilestone.reviewDeadline + 1);
 
         vm.prank(SELLER);
+        failingEscrow.claimAfterReviewWindow(0);
+
+        Milestone memory milestone = failingEscrow.getMilestone(0);
+        assertEq(uint256(milestone.status), uint256(MilestoneStatus.PaidOut));
+        assertEq(failingEscrow.totalReleasedToSeller(), 990e6);
+        assertEq(failingEscrow.totalFeesCollected(), 10e6);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 990e6);
+        assertEq(failingEscrow.pendingWithdrawals(FEE_RECIPIENT), 10e6);
+
+        vm.prank(SELLER);
         vm.expectRevert(
             abi.encodeWithSelector(
                 SafeERC20.SafeERC20FailedOperation.selector, address(failingToken)
             )
         );
-        failingEscrow.claimAfterReviewWindow(0);
+        failingEscrow.withdraw();
 
-        Milestone memory milestone = failingEscrow.getMilestone(0);
-        assertEq(uint256(milestone.status), uint256(MilestoneStatus.Submitted));
-        assertEq(failingEscrow.totalReleasedToSeller(), 0);
-        assertEq(failingEscrow.totalFeesCollected(), 0);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 990e6);
     }
 
     function testBuyerCanOpenDisputeForSubmittedMilestone() public {
@@ -896,6 +949,16 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(escrow.totalRefundedToBuyer(), 1_000e6);
         assertEq(escrow.totalReleasedToSeller(), 0);
         assertEq(escrow.totalFeesCollected(), 0);
+
+        // SR-02 pull payments: only the buyer is credited; zero awards get no credit.
+        assertEq(escrow.pendingWithdrawals(BUYER), 1_000e6);
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
+
+        vm.prank(BUYER);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(BUYER), 0);
         assertEq(token.balanceOf(BUYER), 10_000e6);
         assertEq(token.balanceOf(address(escrow)), 0);
     }
@@ -920,6 +983,19 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(escrow.totalRefundedToBuyer(), 0);
         assertEq(escrow.totalReleasedToSeller(), 990e6);
         assertEq(escrow.totalFeesCollected(), 10e6);
+
+        // SR-02 pull payments: seller and fee recipient are credited; buyer is not.
+        assertEq(escrow.pendingWithdrawals(BUYER), 0);
+        assertEq(escrow.pendingWithdrawals(SELLER), 990e6);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 10e6);
+
+        vm.prank(SELLER);
+        escrow.withdraw();
+        vm.prank(FEE_RECIPIENT);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
         assertEq(token.balanceOf(SELLER), 990e6);
         assertEq(token.balanceOf(FEE_RECIPIENT), 10e6);
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -944,6 +1020,22 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(escrow.totalRefundedToBuyer(), 400e6);
         assertEq(escrow.totalReleasedToSeller(), 594e6);
         assertEq(escrow.totalFeesCollected(), 6e6);
+
+        // SR-02 pull payments: each split recipient is credited independently.
+        assertEq(escrow.pendingWithdrawals(BUYER), 400e6);
+        assertEq(escrow.pendingWithdrawals(SELLER), 594e6);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 6e6);
+
+        vm.prank(BUYER);
+        escrow.withdraw();
+        vm.prank(SELLER);
+        escrow.withdraw();
+        vm.prank(FEE_RECIPIENT);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(BUYER), 0);
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
         assertEq(token.balanceOf(BUYER), 9_400e6);
         assertEq(token.balanceOf(SELLER), 594e6);
         assertEq(token.balanceOf(FEE_RECIPIENT), 6e6);
@@ -1053,7 +1145,10 @@ contract MilestoneEscrowSubmissionTest is Test {
         escrow.resolveDispute(0, 400e6, 600e6);
     }
 
-    function testResolveDisputeRevertsIfTransferFails() public {
+    // SR-02 pull payments: dispute resolution settles even when every recipient's
+    // token transfers would fail; only each recipient's own withdraw() reverts and
+    // all credits survive for later retries.
+    function testResolveDisputeSucceedsWhenTransferWouldFailAndCreditsSurvive() public {
         MockFailingTransferERC20 failingToken = new MockFailingTransferERC20();
 
         DealConfig memory config = DealConfig({
@@ -1086,19 +1181,37 @@ contract MilestoneEscrowSubmissionTest is Test {
         failingEscrow.openDispute(0, DISPUTE_HASH);
 
         vm.prank(ARBITER);
+        failingEscrow.resolveDispute(0, 400e6, 600e6);
+
+        Milestone memory milestone = failingEscrow.getMilestone(0);
+        assertEq(uint256(milestone.status), uint256(MilestoneStatus.PaidOut));
+        assertEq(failingEscrow.activeDisputeMilestoneId(), type(uint256).max);
+        assertEq(failingEscrow.totalRefundedToBuyer(), 400e6);
+        assertEq(failingEscrow.totalReleasedToSeller(), 594e6);
+        assertEq(failingEscrow.totalFeesCollected(), 6e6);
+        assertEq(failingEscrow.pendingWithdrawals(BUYER), 400e6);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 594e6);
+        assertEq(failingEscrow.pendingWithdrawals(FEE_RECIPIENT), 6e6);
+
+        vm.prank(BUYER);
         vm.expectRevert(
             abi.encodeWithSelector(
                 SafeERC20.SafeERC20FailedOperation.selector, address(failingToken)
             )
         );
-        failingEscrow.resolveDispute(0, 400e6, 600e6);
+        failingEscrow.withdraw();
 
-        Milestone memory milestone = failingEscrow.getMilestone(0);
-        assertEq(uint256(milestone.status), uint256(MilestoneStatus.Disputed));
-        assertEq(failingEscrow.activeDisputeMilestoneId(), 0);
-        assertEq(failingEscrow.totalRefundedToBuyer(), 0);
-        assertEq(failingEscrow.totalReleasedToSeller(), 0);
-        assertEq(failingEscrow.totalFeesCollected(), 0);
+        vm.prank(SELLER);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                SafeERC20.SafeERC20FailedOperation.selector, address(failingToken)
+            )
+        );
+        failingEscrow.withdraw();
+
+        assertEq(failingEscrow.pendingWithdrawals(BUYER), 400e6);
+        assertEq(failingEscrow.pendingWithdrawals(SELLER), 594e6);
+        assertEq(failingEscrow.pendingWithdrawals(FEE_RECIPIENT), 6e6);
     }
 
     function testBuyerCanCancelAllUnfundedMilestonesInDraftDeal() public {
@@ -1516,8 +1629,9 @@ contract MilestoneEscrowSubmissionTest is Test {
         WidenedAuthorityConfig memory config =
             _widenedConfig(participants, _singleFundDelegation(buyerDelegate));
 
-        harness =
-            new MilestoneEscrowInternalHarness(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        harness = new MilestoneEscrowInternalHarness(
+            _baseDealConfig(), _singleMilestoneConfig(), config, 30 days
+        );
     }
 
     function _mvpWidenedConfig() internal pure returns (WidenedAuthorityConfig memory config) {

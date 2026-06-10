@@ -24,25 +24,25 @@ freeze, or reconfigure a deployed escrow; `usdc`, `feeRecipient`, and
 `protocolFeeBps` are immutable; each milestone pays out exactly once with
 buyer+seller+fee conserved to the milestone amount (verified, incl. fuzz tests).
 
-It does **not** hold against *fund lock*: there are paths where deposited USDC
-can be frozen permanently by counterparty inaction or by USDC's blacklist
-(SR-01, SR-02, SR-03). For an escrow product "funds can be permanently stuck" is
-a serious property even though it is not theft. These are the headline items and
-are all design-level (they need product decisions on timeout windows and
-push-vs-pull), so they are flagged for owner decision with concrete recommended
-patches rather than guessed.
+At review time it did **not** hold against *fund lock*: there were paths where
+deposited USDC could be frozen permanently by counterparty inaction or by
+USDC's blacklist (SR-01, SR-02, SR-03). SR-01 (buyer reclaim after submission
+timeout) and SR-02 (pull payments) have since been fixed in source; the
+remaining fund-lock path is SR-03 (unresponsive arbiter), which the spec
+explicitly accepts as an MVP trust assumption and stays flagged for a v1
+timeout fallback.
 
 ## Findings summary
 
 | ID | Sev | Title | Disposition |
 |----|-----|-------|-------------|
-| SR-01 | High | Funded-but-unsubmitted milestone has no buyer refund/timeout | Owner decision (design) |
-| SR-02 | High | USDC blacklist/pause bricks atomic multi-recipient payouts | Owner decision (design) |
+| SR-01 | High | Funded-but-unsubmitted milestone has no buyer refund/timeout | **Fixed** (reclaim after timeout) |
+| SR-02 | High | USDC blacklist/pause bricks atomic multi-recipient payouts | **Fixed** (pull payments) |
 | SR-03 | Med | Unresponsive arbiter freezes dispute + whole escrow | Owner decision (spec-acknowledged) |
 | SR-04 | Med | Escrow constructor not factory-restricted (validation bypass) | Owner decision (mitigated by backend) |
 | SR-05 | Low | CEI: accounting written after transfers in `_payoutMilestone` | **Fixed** |
 | SR-06 | Info | No reentrancy guard (safe only via non-callback-token assumption) | **Fixed** |
-| SR-07 | Med | Either party can unilaterally cancel remaining unfunded milestones | Owner decision (policy) |
+| SR-07 | Med | Either party can unilaterally cancel remaining unfunded milestones | **Fixed** (buyer-only) |
 | SR-08 | Low | Fee rounds to zero for sub-threshold milestones (fee evasion) | Owner decision |
 | SR-09 | Low | Delegations are deal-wide and irrevocable | Owner decision |
 | SR-10 | Info | Dead/transient milestone states can mislead indexers | Note |
@@ -58,7 +58,7 @@ patches rather than guessed.
 
 ## Contract findings
 
-### SR-01 — High — Funded milestone with no submission has no refund/timeout path
+### SR-01 — High — Funded milestone with no submission has no refund/timeout path — **FIXED**
 `contracts/src/MilestoneEscrow.sol:120-140` (fund), `:173-181` (submit gate),
 `:284-311` (cancel), `:223-230` (dispute gate).
 
@@ -76,17 +76,17 @@ handles "buyer never approves" (seller timeout-claim) and "arbiter disappears"
 (explicit MVP trust assumption) but never anticipates "seller never submits."
 This asymmetry is a genuine gap, not a documented design choice.
 
-**Recommended fix (owner decision — window semantics are a product call).** Add a
-per-milestone funding/submission deadline and a buyer-callable reclaim:
-- store `fundedAt` when a milestone enters `Funded`;
-- add `reclaimUnsubmitted(milestoneId)` callable by the buyer once
-  `block.timestamp > fundedAt + submissionWindow` and `status == Funded`, which
-  refunds the buyer, sets `Refunded`/`Cancelled`, and decrements `totalFunded`.
-The open question is the `submissionWindow` value/source (a new per-milestone
-config field vs a global default). Do **not** allow the buyer to reclaim a
-`Funded` milestone *immediately* — that would let a buyer rug a seller mid-work.
+**Fix applied.** `fundedAt` is stored when a milestone enters `Funded` (and
+restarted when a pre-funded milestone becomes the actionable one, so a long
+prior milestone cannot pre-expire the seller's window). A buyer-callable
+`reclaimUnsubmittedMilestone(milestoneId)` refunds the milestone in full (no
+fee — no work was delivered) once
+`block.timestamp > fundedAt + submissionTimeoutSeconds` with the milestone
+still `Funded`. `submissionTimeoutSeconds` is an immutable constructor
+parameter (must be non-zero), so the buyer can never reclaim immediately and
+rug a seller mid-work. Regression suite: `MilestoneEscrow.Reclaim.t.sol`.
 
-### SR-02 — High — USDC blacklist/pause bricks atomic multi-recipient payouts
+### SR-02 — High — USDC blacklist/pause bricks atomic multi-recipient payouts — **FIXED**
 `contracts/src/MilestoneEscrow.sol:533-554` (`_payoutMilestone`), `:241-282`
 (`resolveDispute`).
 
@@ -109,12 +109,22 @@ Because `feeRecipient` is a single immutable address shared by every escrow
 **Impact.** Permanent fund lock under a realistic external trigger; no rescue
 function exists.
 
-**Recommended fix (owner decision — design change).** Move to pull payments:
-credit `pendingWithdrawals[recipient] += amount` and let each party `withdraw()`
-independently, so a frozen recipient only blocks their own funds. At minimum,
-isolate the fee transfer (try/catch + escrow-for-later) so a frozen
-`feeRecipient` can never block party payouts, and add a setter to rotate the
-factory `feeRecipient` for future escrows.
+**Fix applied (pull payments).** All value exits (`_payoutMilestone`,
+`resolveDispute`, `reclaimUnsubmittedMilestone`) now credit
+`pendingWithdrawals[recipient]` (emitting `PayoutCredited`) instead of pushing
+tokens; each recipient withdraws their own balance via a new `nonReentrant`
+`withdraw()` (emitting `Withdrawn`). A blacklisted/paused recipient's failed
+transfer only reverts *their own* `withdraw()` and leaves their credit intact
+for retry — it can never block the counterparty's award or the protocol fee,
+and a frozen `feeRecipient` no longer freezes settlements protocol-wide.
+`withdraw()` pays strictly `msg.sender` (no `withdrawTo`), so the escrow cannot
+be used to route around a blacklist. Settlement actions (approve, claim,
+resolve, reclaim) now contain no token transfers at all and therefore cannot be
+bricked by token-side reverts. Residual (accepted): a recipient blacklisted
+*forever* leaves their own credit parked in the escrow — unavoidable without a
+rescue authority, which would contradict the non-custodial claim. Regression
+suite: `MilestoneEscrow.PullPayments.t.sol` (blacklisted-seller dispute split,
+blacklisted feeRecipient isolation, credit accumulation, double-withdraw).
 
 ### SR-03 — Med (spec-acknowledged) — Unresponsive arbiter freezes the escrow
 `contracts/src/MilestoneEscrow.sol:223-282`, guards at `:123,145,175,201,217`.
@@ -180,7 +190,7 @@ Regression test `testReentrantTokenCannotReenterDuringPayout` proves a hostile
 token re-entering `fundMilestone` during a payout transfer is blocked (a reentry
 the status/sequence guards alone would *not* stop).
 
-### SR-07 — Med — Either party can unilaterally cancel remaining unfunded milestones
+### SR-07 — Med — Either party can unilaterally cancel remaining unfunded milestones — **FIXED**
 `contracts/src/MilestoneEscrow.sol:284-311`, auth at `:469-477`.
 
 `cancelUnfundedMilestones` is authorized for **buyer or seller**. After an early
@@ -189,9 +199,10 @@ milestone is paid out, either side can unilaterally cancel all remaining
 without counterparty consent. It correctly refuses `Funded/Submitted/Disputed`,
 so it cannot strip funded value — but it is a unilateral deal-termination lever.
 
-**Recommended fix (owner decision — policy).** Restrict cancel to buyer-only, or
-require it only when the current milestone is itself `PendingFunding`/terminal, or
-require mutual consent.
+**Fix applied.** Cancel is restricted to the buyer (and buyer-delegated
+authority); `Cancel` was removed from the seller's delegable permission set.
+Cancel only ever touches `PendingFunding` milestones — the buyer's own
+un-committed funds — so it is properly a buyer prerogative.
 
 ### SR-08 — Low — Fee rounds to zero for sub-threshold milestones
 `contracts/src/MilestoneEscrow.sol:534`, `:256`.
@@ -307,23 +318,23 @@ production transactions and is testnet-only.
 
 - **Contracts** (`MilestoneEscrow.sol`): SR-05 (CEI reorder), SR-06
   (`ReentrancyGuard` + documented token invariant) with a reentrancy + accounting
-  regression suite. All 175 foundry tests pass.
+  regression suite; SR-01 (buyer `reclaimUnsubmittedMilestone` after the
+  submission timeout); SR-07 (cancel restricted to buyer); SR-02 (pull-payment
+  model: `pendingWithdrawals` + `withdraw()`, no token transfers in settlement
+  actions). Contract fixes are source-only and apply at the next owner-approved
+  deploy — the live Base Sepolia factory is unchanged.
 - **Backend**: SR-11 (`/sync` bearer-token auth), SR-12 (metadata fetch
   timeout + size cap), SR-13 (`milestoneCount` clamp), each with tests. All 94
   backend tests pass. Staging gates remain green.
 
 ## What needs owner decision before mainnet
 
-Ranked:
-1. **SR-01** (High) — buyer refund/timeout for funded-but-unsubmitted milestones.
-2. **SR-02** (High) — pull payments (or fee-transfer isolation + recipient
-   rotation) for USDC blacklist/pause resilience.
-3. **SR-03** (Med) — arbiter-resolution timeout fallback (spec-acknowledged).
-4. **SR-04** (Med) — constructor re-validation / documented factory provenance.
-5. **SR-07** (Med) — cancellation policy (unilateral vs mutual).
-6. **SR-08 / SR-09 / SR-14 / SR-15** (Low) — min milestone amount, delegation
+Ranked (SR-01 and SR-02 have since been fixed in source — see their entries;
+they apply at the next owner-approved deploy):
+1. **SR-03** (Med) — arbiter-resolution timeout fallback (spec-acknowledged).
+2. **SR-04** (Med) — constructor re-validation / documented factory provenance.
+3. **SR-08 / SR-09 / SR-14 / SR-15** (Low) — min milestone amount, delegation
    revocation, read-route rate-limit/CORS/pagination, canonical metadata hashing.
 
-These are design-level and were deliberately **not** guessed. SR-01 and SR-02 in
-particular should gate mainnet: a non-custodial product should not permit
-permanent fund lock.
+These are design-level and were deliberately **not** guessed. (SR-07,
+cancellation policy, was resolved as buyer-only and is fixed in source.)

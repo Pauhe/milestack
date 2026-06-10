@@ -75,6 +75,11 @@ contract MilestoneEscrow is ReentrancyGuard {
     mapping(address => bool) public topologyActive;
     mapping(address => mapping(address => uint32)) public delegatedPermissions;
 
+    /// @dev SR-02: pull-payment ledger. Every value exit (payout, refund, fee)
+    /// credits the recipient here instead of pushing tokens, so a USDC
+    /// blacklist/pause on one recipient can never block the others' funds.
+    mapping(address => uint256) public pendingWithdrawals;
+
     Milestone[] internal milestones;
 
     constructor(
@@ -288,17 +293,9 @@ contract MilestoneEscrow is ReentrancyGuard {
             milestone, sellerAmount == 0 ? MilestoneStatus.Refunded : MilestoneStatus.PaidOut
         );
 
-        if (buyerAmount > 0) {
-            _safeTransfer(dealConfig.buyer, buyerAmount);
-        }
-
-        if (sellerNetAmount > 0) {
-            _safeTransfer(dealConfig.seller, sellerNetAmount);
-        }
-
-        if (feeAmount > 0) {
-            _safeTransfer(dealConfig.feeRecipient, feeAmount);
-        }
+        _creditPayout(dealConfig.buyer, buyerAmount);
+        _creditPayout(dealConfig.seller, sellerNetAmount);
+        _creditPayout(dealConfig.feeRecipient, feeAmount);
 
         emit DisputeResolved(milestoneId, buyerAmount, sellerAmount, feeAmount);
     }
@@ -353,9 +350,36 @@ contract MilestoneEscrow is ReentrancyGuard {
         totalRefundedToBuyer += refundAmount;
         _finalizeMilestone(milestone, MilestoneStatus.Refunded);
 
-        _safeTransfer(dealConfig.buyer, refundAmount);
+        _creditPayout(dealConfig.buyer, refundAmount);
 
         emit MilestoneReclaimed(milestoneId, refundAmount);
+    }
+
+    /// @notice SR-02: pull payment. Transfers the caller's accrued balance
+    /// (payouts, refunds, fees) out of the escrow.
+    /// @dev Each recipient withdraws independently, so a USDC blacklist or pause
+    /// affecting one recipient only blocks that recipient's own funds — it can
+    /// never freeze the counterparty's award or the protocol fee. A failed
+    /// transfer (e.g. paused USDC) reverts and leaves the credit intact for a
+    /// later retry. Funds are sent strictly to `msg.sender` — no `withdrawTo` —
+    /// so a blacklisted recipient cannot redirect around the blacklist via the
+    /// escrow.
+    function withdraw() external nonReentrant {
+        uint256 amount = pendingWithdrawals[msg.sender];
+        if (amount == 0) revert NothingToWithdraw();
+
+        pendingWithdrawals[msg.sender] = 0;
+        _safeTransfer(msg.sender, amount);
+
+        emit Withdrawn(msg.sender, amount);
+    }
+
+    /// @dev SR-02: credit a recipient's pull-payment balance instead of pushing
+    /// tokens. No-op for zero amounts (e.g. zero fee, one-sided dispute splits).
+    function _creditPayout(address recipient, uint256 amount) internal {
+        if (amount == 0) return;
+        pendingWithdrawals[recipient] += amount;
+        emit PayoutCredited(recipient, amount);
     }
 
     function _configureWidenedAuthority(WidenedAuthorityConfig memory widenedConfig) internal {
@@ -592,18 +616,11 @@ contract MilestoneEscrow is ReentrancyGuard {
         milestone.sellerAward = sellerAmount;
         _finalizeMilestone(milestone, MilestoneStatus.PaidOut);
 
-        // Effects before interactions: update accounting before any token transfer
-        // so re-entrancy or a hook-bearing token can never observe stale totals.
         totalReleasedToSeller += sellerAmount;
         totalFeesCollected += feeAmount;
 
-        if (sellerAmount > 0) {
-            _safeTransfer(dealConfig.seller, sellerAmount);
-        }
-
-        if (feeAmount > 0) {
-            _safeTransfer(dealConfig.feeRecipient, feeAmount);
-        }
+        _creditPayout(dealConfig.seller, sellerAmount);
+        _creditPayout(dealConfig.feeRecipient, feeAmount);
 
         emit MilestoneClaimed(milestoneId, sellerAmount, feeAmount);
     }

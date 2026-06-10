@@ -56,6 +56,10 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(milestone.sellerAward, sellerNetAmount);
         assertEq(escrow.totalReleasedToSeller(), sellerNetAmount);
         assertEq(escrow.totalFeesCollected(), feeAmount);
+
+        _assertCreditAndWithdraw(escrow, SELLER, sellerNetAmount);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, feeAmount);
+
         assertEq(token.balanceOf(SELLER), sellerNetAmount);
         assertEq(token.balanceOf(FEE_RECIPIENT), feeAmount);
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -93,6 +97,10 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(milestone.sellerAward, sellerNetAmount);
         assertEq(escrow.totalReleasedToSeller(), sellerNetAmount);
         assertEq(escrow.totalFeesCollected(), feeAmount);
+
+        _assertCreditAndWithdraw(escrow, SELLER, sellerNetAmount);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, feeAmount);
+
         assertEq(token.balanceOf(SELLER), sellerNetAmount);
         assertEq(token.balanceOf(FEE_RECIPIENT), feeAmount);
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -134,6 +142,11 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(escrow.totalRefundedToBuyer(), buyerAmount);
         assertEq(escrow.totalReleasedToSeller(), sellerNetAmount);
         assertEq(escrow.totalFeesCollected(), feeAmount);
+
+        _assertCreditAndWithdraw(escrow, BUYER, buyerAmount);
+        _assertCreditAndWithdraw(escrow, SELLER, sellerNetAmount);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, feeAmount);
+
         assertEq(token.balanceOf(BUYER), amount - sellerGrossAmount);
         assertEq(token.balanceOf(SELLER), sellerNetAmount);
         assertEq(token.balanceOf(FEE_RECIPIENT), feeAmount);
@@ -299,6 +312,12 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(escrow.totalReleasedToSeller(), totalSellerNet);
         assertEq(escrow.totalRefundedToBuyer(), 0);
         assertEq(escrow.totalFeesCollected(), totalFees);
+
+        // SR-02 pull payments: credits accumulate across milestones and drain at once.
+        _assertCreditAndWithdraw(escrow, SELLER, totalSellerNet);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, totalFees);
+        _assertCreditAndWithdraw(escrow, BUYER, 0);
+
         assertEq(token.balanceOf(SELLER), totalSellerNet);
         assertEq(token.balanceOf(FEE_RECIPIENT), totalFees);
         assertEq(token.balanceOf(BUYER), 0);
@@ -359,6 +378,12 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(escrow.totalReleasedToSeller(), totalSellerNet);
         assertEq(escrow.totalRefundedToBuyer(), 0);
         assertEq(escrow.totalFeesCollected(), totalFees);
+
+        // SR-02 pull payments: credits accumulate across milestones and drain at once.
+        _assertCreditAndWithdraw(escrow, SELLER, totalSellerNet);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, totalFees);
+        _assertCreditAndWithdraw(escrow, BUYER, 0);
+
         assertEq(token.balanceOf(SELLER), totalSellerNet);
         assertEq(token.balanceOf(FEE_RECIPIENT), totalFees);
         assertEq(token.balanceOf(BUYER), 0);
@@ -412,6 +437,12 @@ contract MilestoneEscrowFuzzTest is Test {
         assertEq(escrow.totalReleasedToSeller(), sellerNet0);
         assertEq(escrow.totalRefundedToBuyer(), buyerAmount0);
         assertEq(escrow.totalFeesCollected(), fee0);
+
+        // SR-02 pull payments: drain each credited party (any split side may be zero).
+        _assertCreditAndWithdraw(escrow, BUYER, buyerAmount0);
+        _assertCreditAndWithdraw(escrow, SELLER, sellerNet0);
+        _assertCreditAndWithdraw(escrow, FEE_RECIPIENT, fee0);
+
         assertEq(token.balanceOf(BUYER), buyerAmount0);
         assertEq(token.balanceOf(SELLER), sellerNet0);
         assertEq(token.balanceOf(FEE_RECIPIENT), fee0);
@@ -509,6 +540,21 @@ contract MilestoneEscrowFuzzTest is Test {
         token.mint(BUYER, mintAmount);
         vm.prank(BUYER);
         token.approve(address(escrow), type(uint256).max);
+    }
+
+    /// @dev SR-02 pull payments: assert the expected credit, then drain it via
+    /// withdraw(). Zero credits are never withdrawn (withdraw() would revert
+    /// NothingToWithdraw); we only assert the ledger is empty for them.
+    function _assertCreditAndWithdraw(MilestoneEscrow escrow, address recipient, uint256 expected)
+        internal
+    {
+        assertEq(escrow.pendingWithdrawals(recipient), expected);
+        if (expected == 0) return;
+
+        vm.prank(recipient);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(recipient), 0);
     }
 
     function _assertEscrowConservation(MockERC20 token, MilestoneEscrow escrow) internal view {

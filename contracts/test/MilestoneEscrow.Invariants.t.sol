@@ -53,26 +53,36 @@ contract MilestoneEscrowHandler is Test {
         _syncMaxIndex();
     }
 
+    // NOTE: every handler action derives the milestone id BEFORE vm.prank. The
+    // derivation makes an external staticcall (escrow.milestoneCount()), and a
+    // prank set earlier would be consumed by that staticcall instead of the
+    // intended state-changing call — silently turning the handler into a no-op
+    // (every action reverts Unauthorized inside the try/catch and the
+    // invariants run against a dead system).
     function fundArbitrary(uint256 rawMilestoneId) external {
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
+
         vm.prank(BUYER);
-        try escrow.fundMilestone(_deriveMilestoneId(rawMilestoneId)) { } catch { }
+        try escrow.fundMilestone(milestoneId) { } catch { }
 
         _syncMaxIndex();
     }
 
     function submitArbitrary(uint256 rawMilestoneId, bytes32 evidenceHash) external {
         bytes32 nonZeroEvidence = evidenceHash == bytes32(0) ? bytes32(uint256(1)) : evidenceHash;
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
 
         vm.prank(SELLER);
-        try escrow.submitMilestone(_deriveMilestoneId(rawMilestoneId), nonZeroEvidence) { }
-            catch { }
+        try escrow.submitMilestone(milestoneId, nonZeroEvidence) { } catch { }
 
         _syncMaxIndex();
     }
 
     function approveArbitrary(uint256 rawMilestoneId) external {
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
+
         vm.prank(BUYER);
-        try escrow.approveMilestone(_deriveMilestoneId(rawMilestoneId)) { } catch { }
+        try escrow.approveMilestone(milestoneId) { } catch { }
 
         _syncMaxIndex();
     }
@@ -94,17 +104,32 @@ contract MilestoneEscrowHandler is Test {
     }
 
     function claimArbitrary(uint256 rawMilestoneId) external {
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
+
         vm.prank(SELLER);
-        try escrow.claimAfterReviewWindow(_deriveMilestoneId(rawMilestoneId)) { } catch { }
+        try escrow.claimAfterReviewWindow(milestoneId) { } catch { }
 
         _syncMaxIndex();
     }
 
     function openDisputeArbitrary(uint256 rawMilestoneId, bytes32 disputeHash) external {
         bytes32 nonZeroDispute = disputeHash == bytes32(0) ? bytes32(uint256(2)) : disputeHash;
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
 
         vm.prank(BUYER);
-        try escrow.openDispute(_deriveMilestoneId(rawMilestoneId), nonZeroDispute) { } catch { }
+        try escrow.openDispute(milestoneId, nonZeroDispute) { } catch { }
+
+        _syncMaxIndex();
+    }
+
+    // SR-01: exercise the buyer reclaim path. Warps past the submission window
+    // first so the action is reachable, keeping time monotonic.
+    function reclaimArbitrary(uint256 rawMilestoneId) external {
+        uint256 milestoneId = _deriveMilestoneId(rawMilestoneId);
+        vm.warp(block.timestamp + escrow.submissionTimeoutSeconds() + 1);
+
+        vm.prank(BUYER);
+        try escrow.reclaimUnsubmittedMilestone(milestoneId) { } catch { }
 
         _syncMaxIndex();
     }
@@ -126,6 +151,18 @@ contract MilestoneEscrowHandler is Test {
     function cancelRemaining() external {
         vm.prank(BUYER);
         try escrow.cancelUnfundedMilestones() { } catch { }
+
+        _syncMaxIndex();
+    }
+
+    // SR-02 pull payments: drain a random party's credit so the conservation
+    // invariant also covers the pull path. NothingToWithdraw reverts are ignored.
+    function withdrawArbitrary(uint256 rawParty) external {
+        address[4] memory parties = [BUYER, SELLER, FEE_RECIPIENT, ARBITER];
+        address party = parties[rawParty % parties.length];
+
+        vm.prank(party);
+        try escrow.withdraw() { } catch { }
 
         _syncMaxIndex();
     }
@@ -197,8 +234,19 @@ contract MilestoneEscrowHandlerZeroMilestones is Test {
 contract MilestoneEscrowInvariantTest is StdInvariant, Test {
     address internal constant BUYER = address(0xB0B);
     address internal constant SELLER = address(0xA11CE);
+    address internal constant ARBITER = address(0xCAFE);
+    address internal constant FEE_RECIPIENT = address(0xFEE);
 
     MilestoneEscrowHandler internal handler;
+
+    /// @dev SR-02: tokens credited but not yet withdrawn stay in the escrow.
+    /// Only buyer/seller/feeRecipient can ever be credited; arbiter included as
+    /// a canary (must always be zero for this topology).
+    function _pendingSum() internal view returns (uint256) {
+        MilestoneEscrow escrow = handler.escrow();
+        return escrow.pendingWithdrawals(BUYER) + escrow.pendingWithdrawals(SELLER)
+            + escrow.pendingWithdrawals(FEE_RECIPIENT) + escrow.pendingWithdrawals(ARBITER);
+    }
 
     function setUp() public {
         handler = new MilestoneEscrowHandler();
@@ -373,11 +421,24 @@ contract MilestoneEscrowInvariantTest is StdInvariant, Test {
         MilestoneEscrow escrow = handler.escrow();
         MockERC20 token = handler.token();
 
-        uint256 distributedAndHeld = token.balanceOf(address(escrow))
-            + escrow.totalReleasedToSeller() + escrow.totalRefundedToBuyer()
+        // SR-02 pull semantics: settlement moves value from "funded" into the
+        // released/refunded/fees totals AND parks it as a pending credit until
+        // the recipient withdraws. So the escrow holds exactly the unsettled
+        // funded amount plus all unwithdrawn credits:
+        //   balance == (totalFunded - released - refunded - fees) + pendingSum
+        uint256 escrowBalance = token.balanceOf(address(escrow));
+        uint256 settled = escrow.totalReleasedToSeller() + escrow.totalRefundedToBuyer()
             + escrow.totalFeesCollected();
 
-        assertEq(distributedAndHeld, escrow.totalFunded());
+        assertGe(escrow.totalFunded(), settled, "settled value can never exceed funded value");
+        assertEq(
+            escrowBalance,
+            escrow.totalFunded() - settled + _pendingSum(),
+            "escrow balance must equal unsettled funds plus unwithdrawn credits"
+        );
+        assertGe(
+            escrowBalance, _pendingSum(), "every pending credit must be backed by escrowed tokens"
+        );
     }
 
     function invariantAtMostOneActiveDisputeAndPointerMatchesIt() public view {
@@ -459,10 +520,12 @@ contract MilestoneEscrowInvariantTest is StdInvariant, Test {
             );
         }
 
+        // SR-02 pull semantics: a completed deal may still hold exactly the
+        // credits its recipients have not withdrawn yet — nothing more.
         assertEq(
             handler.token().balanceOf(address(escrow)),
-            0,
-            "completed deal must not retain escrow token balance"
+            _pendingSum(),
+            "completed deal may only retain unwithdrawn pull-payment credits"
         );
     }
 

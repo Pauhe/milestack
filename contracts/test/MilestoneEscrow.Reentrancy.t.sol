@@ -68,20 +68,37 @@ contract MilestoneEscrowReentrancyTest is Test {
         vm.prank(SELLER);
         escrow.submitMilestone(0, keccak256("evidence"));
 
-        // Arm the hostile token to re-enter fundMilestone(1) on the payout transfer.
+        // SR-02 pull payments: approve no longer transfers tokens, it only credits.
+        // The token stays disarmed here, so approval settles cleanly.
+        vm.prank(BUYER);
+        escrow.approveMilestone(0);
+
+        uint256 expectedSellerNet = 990e6;
+        assertEq(escrow.pendingWithdrawals(SELLER), expectedSellerNet);
+
+        // Arm the hostile token to re-enter fundMilestone(1) on the outbound transfer,
+        // which now only ever happens inside withdraw() — the sole external call site.
         token.setReentry(escrow, 1);
         token.arm(true);
 
-        // The guard must abort the whole approval rather than allow the re-entry.
-        vm.prank(BUYER);
+        // The guard must abort the whole withdrawal rather than allow the re-entry.
+        vm.prank(SELLER);
         vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
-        escrow.approveMilestone(0);
+        escrow.withdraw();
 
-        // State is unchanged: no payout, milestone 0 still Submitted, deal still Active.
-        Milestone memory m0 = escrow.getMilestone(0);
-        assertEq(uint8(m0.status), uint8(MilestoneStatus.Submitted));
-        assertEq(escrow.totalReleasedToSeller(), 0);
-        assertEq(escrow.currentMilestoneIndex(), 0);
+        // Accounting is unchanged: credit intact, no tokens moved, milestone 1 untouched.
+        assertEq(escrow.pendingWithdrawals(SELLER), expectedSellerNet);
+        assertEq(token.balanceOf(SELLER), 0);
+        assertEq(escrow.totalFunded(), 1_000e6);
+        assertEq(uint8(escrow.getMilestone(1).status), uint8(MilestoneStatus.PendingFunding));
+
+        // Disarmed, the seller's withdrawal drains exactly the credited amount.
+        token.arm(false);
+        vm.prank(SELLER);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(token.balanceOf(SELLER), expectedSellerNet);
     }
 
     function testPayoutAccountingMatchesTransfersUnderCEIOrdering() public {
@@ -107,6 +124,18 @@ contract MilestoneEscrowReentrancyTest is Test {
 
         assertEq(escrow.totalReleasedToSeller(), expectedSeller);
         assertEq(escrow.totalFeesCollected(), expectedFee);
+
+        // SR-02 pull payments: credits first, transfers only on withdraw().
+        assertEq(escrow.pendingWithdrawals(SELLER), expectedSeller);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), expectedFee);
+
+        vm.prank(SELLER);
+        escrow.withdraw();
+        vm.prank(FEE_RECIPIENT);
+        escrow.withdraw();
+
+        assertEq(escrow.pendingWithdrawals(SELLER), 0);
+        assertEq(escrow.pendingWithdrawals(FEE_RECIPIENT), 0);
         assertEq(token.balanceOf(SELLER), expectedSeller);
         assertEq(token.balanceOf(FEE_RECIPIENT), expectedFee);
         // Conservation: every funded unit is either with the seller or the fee sink.
