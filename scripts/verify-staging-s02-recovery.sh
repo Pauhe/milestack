@@ -181,10 +181,11 @@ print(f'[verify-staging-s02] health-contract=pass phase={phase} freshness={sync[
 PY
 }
 
-# Settled = fresh/healthy, OR the one documented degradation: the metadata
-# enrichment pipeline is not built yet, so every indexed escrow reports
-# "metadata verification degraded" (status stale) while chain truth stays
-# current (lagBlocks must be 0). Anything else is a gate failure.
+# Settled = fresh/healthy (the expected state now that the indexer populates
+# the metadata cache during sync), OR transiently stale from a metadata fetch
+# failure ("metadata verification degraded") with chain truth still current
+# (lagBlocks must be 0) — failed fetches retry on the next sync. Anything else
+# is a gate failure.
 wait_for_settled_health() {
   local out_file="$1"
   local deadline=$((SECONDS + FRESH_TIMEOUT_SECONDS))
@@ -260,7 +261,7 @@ payload = {
     "phases": phase_log,
     "portNotes": {
         "journeyBaseline": "Journeys are seeded on the live chain via scripts/seed-staging-journeys.ts; this gate replays their timelines after the index wipe instead of re-executing transactions.",
-        "healthPolicy": "Settled health accepts fresh/healthy OR the documented metadata-cache degradation (stale, lagBlocks=0); the metadata enrichment pipeline is not built yet.",
+        "healthPolicy": "Settled health expects fresh/healthy (indexer populates the metadata cache during sync); stale with lagBlocks=0 is tolerated only as a transient metadata fetch failure that retries next sync.",
     },
 }
 

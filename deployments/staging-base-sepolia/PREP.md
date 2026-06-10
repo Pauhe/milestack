@@ -104,15 +104,18 @@ Re-seed fresh deals any time with:
 
 ### Staging health policy ("settled")
 
-The metadata enrichment pipeline is not built yet (`upsertMetadataCache` has no
-production caller), so as soon as any escrow is indexed the backend reports
-sync status `stale` with "metadata verification degraded" — by design, chain
-truth stays current. The staging gates therefore accept exactly two states and
-fail closed on everything else:
+The indexer populates the metadata cache during live syncs (fetching the
+manifest's `frontend.defaultDealMetadataPath` payload and verifying it against
+each escrow's on-chain hash), so the expected steady state is strict
+`fresh`/`healthy` even with indexed escrows. A clean hash mismatch (payload
+loads but doesn't match the deal hash) is recorded as deal ambiguity, not
+infrastructure degradation. The gates accept exactly two states and fail
+closed on everything else:
 
-1. `fresh` / `healthy` / not degraded (empty index), or
+1. `fresh` / `healthy` / not degraded (expected), or
 2. `stale` with `lagBlocks=0` and `lastError` matching `metadata verification
-   degraded` (indexed escrows, current chain truth).
+   degraded` — a transient metadata fetch failure; failed fetches retry on the
+   next sync.
 
 ## Known limitations / follow-ups
 
@@ -123,8 +126,11 @@ fail closed on everything else:
   On publicnode the cap is 50k blocks (~27h of Base Sepolia). After that window a
   full DB-wipe recovery needs either chunked `getLogs` in `discoverLogs()` (todo)
   or a paid RPC.
-- **Public RPC head regression.** publicnode's load balancer was observed serving
-  a syncing node that reported chain head 1; the indexer now refuses to move its
-  sync cursor backwards (`backend/src/indexer.ts`).
-- **Metadata pipeline.** Building real metadata-cache population would lift the
-  staging health policy back to strict fresh/healthy.
+- **Public RPC head regression.** publicnode's load balancer was twice observed
+  serving a syncing node that reported chain head 1. The indexer refuses to move
+  its sync cursor backwards: a regression guard rejects lagging heads during
+  sync, and `persistSuccessfulOutcome` floors the cursor as defense in depth
+  (`backend/src/indexer.ts`). One poisoned-cursor incident predating the floor
+  was not fully root-caused (logs rotated); if the cursor ever reads `1` again,
+  wipe `backend/data/milestack.sqlite*` and restart — it reseeds from the
+  manifest deploy block.

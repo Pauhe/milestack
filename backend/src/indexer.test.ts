@@ -9,7 +9,9 @@ import { deploymentManifest } from "./config.js";
 import { db, getSyncHealthState, patchSyncHealthState } from "./db.js";
 import {
   rebuildIndexerFromPersistedEvents,
+  resetIndexerMetadataLoader,
   resetIndexerPublicClient,
+  setIndexerMetadataLoader,
   setIndexerPublicClient,
   summarizeTimelineEvent,
   deriveActorDetails,
@@ -20,6 +22,7 @@ import {
 import {
   getEscrow,
   getEventCount,
+  getMetadataCache,
   getMilestone,
   getUserRoleStats,
   upsertMetadataCache,
@@ -415,6 +418,113 @@ test("syncIndexer marks stale status when metadata verification is degraded", as
     assert.match(health.lastError ?? "", /metadata verification degraded/);
   } finally {
     resetIndexerPublicClient();
+  }
+});
+
+test("syncIndexer populates metadata cache for discovered escrows and stays healthy when payload verifies", async () => {
+  resetDb();
+
+  const client = createMockClient();
+  seedHistory(client, { includeEscrowCreated: true });
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl, expectedHash) => {
+    assert.equal(expectedHash, METADATA_HASH);
+    return { metadataUrl, verified: true, payload: METADATA_JSON, error: null };
+  });
+
+  try {
+    const result = await syncIndexer();
+    assert.equal(result.insertedEventCount, 6);
+
+    const cacheRow = getMetadataCache(METADATA_HASH);
+    assert.ok(cacheRow, "sync should write a metadata cache row for the discovered escrow");
+    assert.equal(cacheRow.verified, 1);
+    assert.ok(cacheRow.payload_json);
+    assert.equal(cacheRow.error, null);
+
+    const milestone = getMilestone(31337, ESCROW_ADDRESS, 0);
+    assert.ok(milestone);
+    assert.equal(milestone.metadata_title, "Discovery", "verified payload should enrich milestone projections");
+
+    const health = getSyncHealthState();
+    assert.equal(health.status, "healthy");
+    assert.equal(health.lastError, null);
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
+test("syncIndexer records a clean hash mismatch without degrading health", async () => {
+  resetDb();
+
+  const client = createMockClient();
+  seedHistory(client, { includeEscrowCreated: true });
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({
+    metadataUrl,
+    verified: false,
+    payload: { version: 1, milestones: [{ id: 0, title: "Other deal", description: "different payload" }] },
+    error: null,
+  }));
+
+  try {
+    await syncIndexer();
+
+    const cacheRow = getMetadataCache(METADATA_HASH);
+    assert.ok(cacheRow);
+    assert.equal(cacheRow.verified, 0);
+    assert.ok(cacheRow.payload_json, "mismatch keeps the loaded payload for ambiguity display");
+    assert.equal(cacheRow.error, null);
+
+    const health = getSyncHealthState();
+    assert.equal(health.status, "healthy", "a clean hash mismatch is deal ambiguity, not infrastructure degradation");
+    assert.equal(health.lastError, null);
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
+test("syncIndexer degrades on metadata load failure and heals on a later sync", async () => {
+  resetDb();
+
+  const client = createMockClient();
+  seedHistory(client, { includeEscrowCreated: true });
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({
+    metadataUrl,
+    verified: false,
+    payload: null,
+    error: "Metadata request failed with status 503.",
+  }));
+
+  try {
+    await syncIndexer();
+
+    const degradedHealth = getSyncHealthState();
+    assert.equal(degradedHealth.status, "stale");
+    assert.match(degradedHealth.lastError ?? "", /metadata verification degraded/);
+
+    setIndexerMetadataLoader(async (metadataUrl) => ({
+      metadataUrl,
+      verified: true,
+      payload: METADATA_JSON,
+      error: null,
+    }));
+
+    await syncIndexer();
+
+    const healedRow = getMetadataCache(METADATA_HASH);
+    assert.ok(healedRow);
+    assert.equal(healedRow.verified, 1, "failed fetches must be retried on the next sync");
+
+    const healedHealth = getSyncHealthState();
+    assert.equal(healedHealth.status, "healthy");
+    assert.equal(healedHealth.lastError, null);
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
   }
 });
 

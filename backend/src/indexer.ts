@@ -6,8 +6,8 @@ import { publicClient as defaultPublicClient } from "./clients.js";
 import { deploymentManifest } from "./config.js";
 import { db, getSyncHealthState, patchSyncHealthState } from "./db.js";
 import { recomputeUserRoleStats, recomputeUserRoleStatsFromReadModels } from "./reputation.js";
-import { clearDerivedReadModels, getMetadataCache, insertEvent, listAllEvents, listKnownEscrows, listMetadataCache, upsertEscrow, upsertMilestone } from "./repository.js";
-import { deriveMetadataTruth } from "./metadata.js";
+import { clearDerivedReadModels, getMetadataCache, insertEvent, listAllEvents, listKnownEscrows, listMetadataCache, upsertEscrow, upsertMetadataCache, upsertMilestone } from "./repository.js";
+import { type MetadataCacheRow, type VerifiedMetadata, deriveMetadataTruth, loadAndVerifyMetadata } from "./metadata.js";
 
 type DecodedLog = {
   chainId: number;
@@ -109,6 +109,58 @@ export function resetIndexerPublicClient() {
   activePublicClient = defaultPublicClient;
 }
 
+export type IndexerMetadataLoader = (metadataUrl: string, expectedHash: string) => Promise<VerifiedMetadata>;
+
+let activeMetadataLoader: IndexerMetadataLoader = loadAndVerifyMetadata;
+
+export function setIndexerMetadataLoader(loader: IndexerMetadataLoader) {
+  activeMetadataLoader = loader;
+}
+
+export function resetIndexerMetadataLoader() {
+  activeMetadataLoader = loadAndVerifyMetadata;
+}
+
+// Populates metadata_cache for escrows discovered on chain so indexed deals do
+// not degrade sync health to stale-by-design. A hash is (re)fetched when no
+// cache row exists, or when the previous load failed outright (no payload) —
+// that retry path lets transient fetch errors heal on a later sync. Verified
+// rows and clean hash mismatches (payload present, error null) are stable.
+async function populateMetadataCacheForEscrows(
+  rebuildEscrows: Map<string, RebuildEscrow>,
+  metadataCache: MetadataCacheRow[],
+  updatedAtBlock: string
+): Promise<boolean> {
+  const metadataUrl = deploymentManifest.frontend?.defaultDealMetadataPath;
+  if (!metadataUrl) {
+    return false;
+  }
+
+  const cacheByHash = new Map(metadataCache.map((row) => [row.metadata_hash, row]));
+  const pendingHashes = new Set<string>();
+
+  for (const escrow of rebuildEscrows.values()) {
+    const row = cacheByHash.get(escrow.metadataHash);
+    if (!row || (row.verified === 0 && row.payload_json === null)) {
+      pendingHashes.add(escrow.metadataHash);
+    }
+  }
+
+  for (const metadataHash of pendingHashes) {
+    const result = await activeMetadataLoader(metadataUrl, metadataHash);
+    upsertMetadataCache({
+      metadataHash,
+      metadataUrl: result.metadataUrl,
+      verified: result.verified,
+      payloadJson: result.payload ? JSON.stringify(result.payload) : null,
+      error: result.error,
+      updatedAtBlock,
+    });
+  }
+
+  return pendingHashes.size > 0;
+}
+
 const milestoneTerminalStatus = {
   paidOut: 7,
   refunded: 8,
@@ -152,7 +204,7 @@ export async function syncIndexer() {
     const insertedEventCount = persistEvents(discoveredLogs);
 
     patchSyncHealthState({ phase: "rebuild_projections", status: "rebuilding" });
-    const rebuildResult = await rebuildProjectionsFromEvents(discoveredHead);
+    const rebuildResult = await rebuildProjectionsFromEvents(discoveredHead, true);
 
     patchSyncHealthState({ phase: "persist_outcome", status: "syncing" });
     persistSuccessfulOutcome(discoveredHead, rebuildResult.degradedError);
@@ -319,12 +371,15 @@ function persistEvents(logs: DecodedLog[]) {
   return logs.length;
 }
 
-async function rebuildProjectionsFromEvents(updatedAtBlock: bigint): Promise<{ replayedEventCount: number; degradedError: string | null }> {
+async function rebuildProjectionsFromEvents(
+  updatedAtBlock: bigint,
+  populateMetadata = false
+): Promise<{ replayedEventCount: number; degradedError: string | null }> {
   clearDerivedReadModels();
 
   const eventRows = listAllEvents(activePublicClient.chain.id);
   const rebuildEscrows = new Map<string, RebuildEscrow>();
-  const metadataCache = listMetadataCache();
+  let metadataCache = listMetadataCache();
 
   for (const row of eventRows) {
     const envelope = parseEventEnvelope(row);
@@ -340,6 +395,12 @@ async function rebuildProjectionsFromEvents(updatedAtBlock: bigint): Promise<{ r
     }
 
     applyEscrowLifecycleEvent(escrow, envelope);
+  }
+
+  // Restart replay (rebuildIndexerFromPersistedEvents) stays a pure projection
+  // rebuild without external IO; only live syncs fetch metadata.
+  if (populateMetadata && (await populateMetadataCacheForEscrows(rebuildEscrows, metadataCache, updatedAtBlock.toString()))) {
+    metadataCache = listMetadataCache();
   }
 
   const metadataErrorByHash = new Map<string, string>();
