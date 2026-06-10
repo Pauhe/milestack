@@ -6,6 +6,8 @@ import {
     AuthorityAction,
     DealConfig,
     DelegatedAuthority,
+    MAX_PROTOCOL_FEE_BPS,
+    MIN_MILESTONE_AMOUNT,
     MilestoneConfig,
     ParticipantRole,
     TopologyParticipant,
@@ -16,6 +18,7 @@ import {
     InvalidPartyConfiguration,
     InvalidMilestoneCount,
     InvalidMilestoneAmount,
+    MilestoneAmountBelowMinimum,
     InvalidReviewWindow,
     InvalidFeeBps,
     InvalidSubmissionTimeout,
@@ -52,8 +55,10 @@ contract EscrowFactory {
         uint16 protocolFeeBps_,
         uint32 defaultSubmissionTimeoutSeconds_
     ) {
-        if (usdc_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
-        if (protocolFeeBps_ > 10_000) revert InvalidFeeBps();
+        if (usdc_ == address(0) || feeRecipient_ == address(0)) {
+            revert ZeroAddress();
+        }
+        if (protocolFeeBps_ > MAX_PROTOCOL_FEE_BPS) revert InvalidFeeBps();
         if (defaultSubmissionTimeoutSeconds_ == 0) revert InvalidSubmissionTimeout();
 
         usdc = usdc_;
@@ -92,8 +97,9 @@ contract EscrowFactory {
             metadataHash: metadataHash
         });
 
-        MilestoneEscrow deployed =
-            new MilestoneEscrow(config, milestones, _emptyWidenedConfig(), defaultSubmissionTimeoutSeconds);
+        MilestoneEscrow deployed = new MilestoneEscrow(
+            config, milestones, _emptyWidenedConfig(), defaultSubmissionTimeoutSeconds
+        );
         escrow = address(deployed);
 
         emit EscrowCreated(escrow, buyer, seller, arbiter, usdc, milestones.length, metadataHash);
@@ -152,6 +158,8 @@ contract EscrowFactory {
 
         for (uint256 i = 0; i < milestones.length; i++) {
             if (milestones[i].amount == 0) revert InvalidMilestoneAmount();
+            // SR-08: dust milestones evade the protocol fee via truncation.
+            if (milestones[i].amount < MIN_MILESTONE_AMOUNT) revert MilestoneAmountBelowMinimum();
             if (milestones[i].reviewWindowSeconds == 0) revert InvalidReviewWindow();
         }
     }
@@ -293,8 +301,9 @@ contract EscrowFactory {
 
         if (role == ParticipantRole.Seller) {
             // SR-07: Cancel is buyer-only; not delegable to seller participants.
-            return uint32(1 << uint8(AuthorityAction.Submit))
-                | uint32(1 << uint8(AuthorityAction.Claim));
+            return
+                uint32(1 << uint8(AuthorityAction.Submit))
+                    | uint32(1 << uint8(AuthorityAction.Claim));
         }
 
         if (role == ParticipantRole.Arbiter) {

@@ -11,6 +11,8 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    MAX_PROTOCOL_FEE_BPS,
+    MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -19,6 +21,7 @@ import {
     WidenedAuthorityConfig
 } from "./MilestackTypes.sol";
 import {
+    ZeroAddress,
     Unauthorized,
     UnauthorizedDelegateOrTopology,
     InvalidMilestoneState,
@@ -40,10 +43,16 @@ import {
     InvalidParticipantRole,
     DuplicateTopologyParticipant,
     InvalidDelegatedAuthority,
+    NoSuchDelegation,
     DuplicateDelegation,
     SelfDelegation,
     PrivilegeEscalation,
-    InvalidPartyConfiguration
+    InvalidPartyConfiguration,
+    InvalidMilestoneAmount,
+    MilestoneAmountBelowMinimum,
+    InvalidReviewWindow,
+    InvalidFeeBps,
+    InvalidMetadataHash
 } from "./MilestackErrors.sol";
 import "./MilestackEvents.sol";
 
@@ -88,7 +97,10 @@ contract MilestoneEscrow is ReentrancyGuard {
         WidenedAuthorityConfig memory widenedConfig,
         uint32 submissionTimeoutSeconds_
     ) {
-        if (submissionTimeoutSeconds_ == 0) revert InvalidSubmissionTimeout();
+        if (submissionTimeoutSeconds_ == 0) {
+            revert InvalidSubmissionTimeout();
+        }
+        _validateDealConfig(config, milestoneConfigs);
 
         dealConfig = config;
         dealStatus = DealStatus.Draft;
@@ -374,6 +386,52 @@ contract MilestoneEscrow is ReentrancyGuard {
         emit Withdrawn(msg.sender, amount);
     }
 
+    /// @notice SR-09: a delegator revokes a delegation it previously granted.
+    /// @dev Without this, delegations configured at construction were irrevocable
+    /// for the lifetime of the escrow. Zeroing the permission mask makes the
+    /// delegate fail `_isAuthorizedForRole` for every previously delegated action.
+    function revokeDelegation(address delegate) external {
+        if (delegatedPermissions[msg.sender][delegate] == 0) revert NoSuchDelegation();
+
+        delegatedPermissions[msg.sender][delegate] = 0;
+        emit DelegationRevoked(msg.sender, delegate);
+    }
+
+    /// @dev SR-04 defense-in-depth: the constructor is public, so a hand-rolled
+    /// deploy can bypass `EscrowFactory._validateCoreInputs`. Mirror the factory's
+    /// core deal invariants here so no escrow — factory-made or not — can violate
+    /// them. (`creationPaused` is intentionally factory-only policy.)
+    function _validateDealConfig(
+        DealConfig memory config,
+        MilestoneConfig[] memory milestoneConfigs
+    ) internal pure {
+        if (
+            config.buyer == address(0) || config.seller == address(0)
+                || config.arbiter == address(0) || config.token == address(0)
+                || config.feeRecipient == address(0)
+        ) {
+            revert ZeroAddress();
+        }
+        if (
+            config.buyer == config.seller || config.buyer == config.arbiter
+                || config.seller == config.arbiter
+        ) {
+            revert InvalidPartyConfiguration();
+        }
+        // Same bound the factory constructor enforces (MAX_PROTOCOL_FEE_BPS).
+        if (config.protocolFeeBps > MAX_PROTOCOL_FEE_BPS) revert InvalidFeeBps();
+        if (config.metadataHash == bytes32(0)) revert InvalidMetadataHash();
+
+        for (uint256 i = 0; i < milestoneConfigs.length; i++) {
+            if (milestoneConfigs[i].amount == 0) revert InvalidMilestoneAmount();
+            // SR-08: dust milestones evade the protocol fee via truncation.
+            if (milestoneConfigs[i].amount < MIN_MILESTONE_AMOUNT) {
+                revert MilestoneAmountBelowMinimum();
+            }
+            if (milestoneConfigs[i].reviewWindowSeconds == 0) revert InvalidReviewWindow();
+        }
+    }
+
     /// @dev SR-02: credit a recipient's pull-payment balance instead of pushing
     /// tokens. No-op for zero amounts (e.g. zero fee, one-sided dispute splits).
     function _creditPayout(address recipient, uint256 amount) internal {
@@ -598,8 +656,9 @@ contract MilestoneEscrow is ReentrancyGuard {
         if (role == ParticipantRole.Seller) {
             // SR-07: Cancel removed from the seller's delegable permissions; cancel
             // is buyer-only (see _isAuthorized).
-            return uint32(1 << uint8(AuthorityAction.Submit))
-                | uint32(1 << uint8(AuthorityAction.Claim));
+            return
+                uint32(1 << uint8(AuthorityAction.Submit))
+                    | uint32(1 << uint8(AuthorityAction.Claim));
         }
 
         if (role == ParticipantRole.Arbiter) {

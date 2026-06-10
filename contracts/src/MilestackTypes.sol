@@ -43,6 +43,17 @@ enum AuthorityAction {
 uint8 constant AUTHORITY_MODEL_MVP = 0;
 uint8 constant AUTHORITY_MODEL_WIDENED_V1 = 1;
 
+/// @dev Upper bound for the protocol fee (100% in basis points). Shared by the
+/// factory constructor and the escrow constructor (SR-04) so a hand-rolled
+/// escrow cannot carry a fee the factory would have rejected.
+uint16 constant MAX_PROTOCOL_FEE_BPS = 10_000;
+
+/// @dev SR-08: minimum milestone amount, i.e. $0.01 at 6-decimal USDC.
+/// `feeAmount = amount * bps / 10_000` truncates, so any amount below 10_000
+/// rounds the fee to zero at low bps. Requiring amount >= 10_000 guarantees a
+/// non-zero fee at every supported bps >= 1 (10_000 * 1 / 10_000 == 1).
+uint256 constant MIN_MILESTONE_AMOUNT = 10_000;
+
 uint32 constant PERMISSION_FUND = 1 << 0;
 uint32 constant PERMISSION_SUBMIT = 1 << 1;
 uint32 constant PERMISSION_APPROVE = 1 << 2;

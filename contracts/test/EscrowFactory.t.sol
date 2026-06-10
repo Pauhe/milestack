@@ -10,6 +10,7 @@ import {
     AuthorityAction,
     DealStatus,
     DelegatedAuthority,
+    MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -22,6 +23,7 @@ import {
     InvalidPartyConfiguration,
     InvalidMilestoneCount,
     InvalidMilestoneAmount,
+    MilestoneAmountBelowMinimum,
     InvalidReviewWindow,
     InvalidFeeBps,
     InvalidMetadataHash,
@@ -145,6 +147,27 @@ contract EscrowFactoryTest is Test {
 
         vm.expectRevert(abi.encodeWithSelector(InvalidMilestoneAmount.selector));
         factory.createEscrow(BUYER, SELLER, ARBITER, METADATA_HASH, milestones);
+    }
+
+    function testCreateEscrowRejectsSubMinimumMilestoneAmount() public {
+        MilestoneConfig[] memory milestones = new MilestoneConfig[](2);
+        milestones[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
+        milestones[1] =
+            MilestoneConfig({ amount: MIN_MILESTONE_AMOUNT - 1, reviewWindowSeconds: 5 days });
+
+        vm.expectRevert(abi.encodeWithSelector(MilestoneAmountBelowMinimum.selector));
+        factory.createEscrow(BUYER, SELLER, ARBITER, METADATA_HASH, milestones);
+    }
+
+    function testCreateEscrowAcceptsExactMinimumMilestoneAmount() public {
+        MilestoneConfig[] memory milestones = new MilestoneConfig[](1);
+        milestones[0] =
+            MilestoneConfig({ amount: MIN_MILESTONE_AMOUNT, reviewWindowSeconds: 5 days });
+
+        address escrowAddress =
+            factory.createEscrow(BUYER, SELLER, ARBITER, METADATA_HASH, milestones);
+
+        assertEq(MilestoneEscrow(escrowAddress).getMilestone(0).amount, MIN_MILESTONE_AMOUNT);
     }
 
     function testCreateEscrowRejectsZeroReviewWindow() public {

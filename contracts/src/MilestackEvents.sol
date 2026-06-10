@@ -22,6 +22,8 @@ event WidenedAuthorityConfigured(
     uint8 indexed authorityModelVersion, uint256 participantCount, uint256 delegationCount
 );
 
+event DelegationRevoked(address indexed delegator, address indexed delegate);
+
 event UnauthorizedAuthorityAttempt(
     address indexed actor, uint8 indexed action, uint256 indexed milestoneId
 );

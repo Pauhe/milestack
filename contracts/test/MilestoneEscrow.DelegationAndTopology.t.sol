@@ -24,8 +24,10 @@ import {
     InvalidPartyConfiguration,
     SelfDelegation,
     InvalidDelegatedAuthority,
+    NoSuchDelegation,
     PrivilegeEscalation
 } from "src/MilestackErrors.sol";
+import { DelegationRevoked } from "src/MilestackEvents.sol";
 import { MockERC20 } from "test/mocks/MockERC20.sol";
 
 contract MilestoneEscrowDelegationAndTopologyTest is Test {
@@ -272,6 +274,90 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         vm.prank(BUYER_DELEGATE);
         vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
         escrowWithInactiveDelegate.fundMilestone(0);
+    }
+
+    // ----- SR-09: delegation revocation -----
+
+    function testRevokeDelegationRemovesAllPreviouslyDelegatedAuthority() public {
+        // Delegate provably has authority before revocation.
+        vm.prank(BUYER_DELEGATE);
+        widenedEscrow.fundMilestone(0);
+
+        vm.prank(SELLER);
+        widenedEscrow.submitMilestone(0, EVIDENCE_HASH);
+
+        vm.prank(BUYER);
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        assertEq(widenedEscrow.delegatedPermissions(BUYER, BUYER_DELEGATE), 0);
+
+        // Every previously delegated action now fails authorization.
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        widenedEscrow.approveMilestone(0);
+
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        widenedEscrow.openDispute(0, DISPUTE_HASH);
+
+        // The principal's own authority is untouched.
+        vm.prank(BUYER);
+        widenedEscrow.approveMilestone(0);
+        assertEq(uint256(widenedEscrow.getMilestone(0).status), uint256(MilestoneStatus.PaidOut));
+
+        // The revoked delegate also cannot fund the next milestone.
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        widenedEscrow.fundMilestone(1);
+    }
+
+    function testRevokeDelegationEmitsDelegationRevokedEvent() public {
+        vm.expectEmit(true, true, false, false, address(widenedEscrow));
+        emit DelegationRevoked(SELLER, SELLER_DELEGATE);
+
+        vm.prank(SELLER);
+        widenedEscrow.revokeDelegation(SELLER_DELEGATE);
+    }
+
+    function testRevokeDelegationRevertsForNonexistentDelegation() public {
+        vm.prank(BUYER);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        widenedEscrow.revokeDelegation(STRANGER);
+    }
+
+    function testRevokeDelegationRevertsWhenAlreadyRevoked() public {
+        vm.prank(BUYER);
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        vm.prank(BUYER);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+    }
+
+    function testOnlyDelegatorCanRevokeItsDelegation() public {
+        // Neither a stranger nor another principal holds BUYER's delegation key,
+        // so their revocation attempts revert and the grant survives.
+        vm.prank(STRANGER);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        vm.prank(SELLER);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        vm.prank(BUYER_DELEGATE);
+        widenedEscrow.fundMilestone(0);
+        assertEq(uint256(widenedEscrow.getMilestone(0).status), uint256(MilestoneStatus.Funded));
+    }
+
+    function testRevokeDelegationRevertsInMvpModeWhereNoDelegationsExist() public {
+        vm.prank(BUYER);
+        vm.expectRevert(abi.encodeWithSelector(NoSuchDelegation.selector));
+        mvpEscrow.revokeDelegation(BUYER_DELEGATE);
     }
 
     function _config() internal view returns (DealConfig memory) {

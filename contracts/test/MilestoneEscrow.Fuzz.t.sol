@@ -7,6 +7,7 @@ import { MilestoneEscrow } from "src/MilestoneEscrow.sol";
 import {
     DealConfig,
     DelegatedAuthority,
+    MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -32,7 +33,7 @@ contract MilestoneEscrowFuzzTest is Test {
         uint32 rawReviewWindow,
         uint16 rawFeeBps
     ) public {
-        uint256 amount = bound(uint256(rawAmount), 1, 1_000_000_000_000e6);
+        uint256 amount = bound(uint256(rawAmount), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
@@ -70,7 +71,7 @@ contract MilestoneEscrowFuzzTest is Test {
         uint32 rawReviewWindow,
         uint16 rawFeeBps
     ) public {
-        uint256 amount = bound(uint256(rawAmount), 1, 1_000_000_000_000e6);
+        uint256 amount = bound(uint256(rawAmount), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
@@ -112,7 +113,7 @@ contract MilestoneEscrowFuzzTest is Test {
         uint16 rawFeeBps,
         uint16 rawSellerShareBps
     ) public {
-        uint256 amount = bound(uint256(rawAmount), 1, 1_000_000_000_000e6);
+        uint256 amount = bound(uint256(rawAmount), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
         uint256 sellerGrossAmount = (amount * bound(uint256(rawSellerShareBps), 0, 10_000)) / 10_000;
@@ -166,7 +167,7 @@ contract MilestoneEscrowFuzzTest is Test {
         bytes32 replacementEvidence,
         bytes32 disputeHash
     ) public {
-        uint256 amount = bound(uint256(rawAmount), 1, 1_000_000_000_000e6);
+        uint256 amount = bound(uint256(rawAmount), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
@@ -210,7 +211,7 @@ contract MilestoneEscrowFuzzTest is Test {
         bytes32 evidenceHash,
         bytes32 disputeHash
     ) public {
-        uint256 amount = bound(uint256(rawAmount), 1, 1_000_000_000_000e6);
+        uint256 amount = bound(uint256(rawAmount), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
 
         (, MilestoneEscrow escrow) = _deploySingleMilestoneEscrow(amount, reviewWindow, 100);
@@ -268,8 +269,8 @@ contract MilestoneEscrowFuzzTest is Test {
         uint32 rawReviewWindow,
         uint16 rawFeeBps
     ) public {
-        uint256 amount0 = bound(uint256(rawAmount0), 1, 1_000_000_000_000e6);
-        uint256 amount1 = bound(uint256(rawAmount1), 1, 1_000_000_000_000e6);
+        uint256 amount0 = bound(uint256(rawAmount0), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
+        uint256 amount1 = bound(uint256(rawAmount1), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
@@ -331,8 +332,8 @@ contract MilestoneEscrowFuzzTest is Test {
         uint32 rawReviewWindow,
         uint16 rawFeeBps
     ) public {
-        uint256 amount0 = bound(uint256(rawAmount0), 1, 1_000_000_000_000e6);
-        uint256 amount1 = bound(uint256(rawAmount1), 1, 1_000_000_000_000e6);
+        uint256 amount0 = bound(uint256(rawAmount0), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
+        uint256 amount1 = bound(uint256(rawAmount1), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
@@ -398,8 +399,8 @@ contract MilestoneEscrowFuzzTest is Test {
         uint16 rawFeeBps,
         uint16 rawSellerShareBps
     ) public {
-        uint256 amount0 = bound(uint256(rawAmount0), 1, 1_000_000_000_000e6);
-        uint256 amount1 = bound(uint256(rawAmount1), 1, 1_000_000_000_000e6);
+        uint256 amount0 = bound(uint256(rawAmount0), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
+        uint256 amount1 = bound(uint256(rawAmount1), MIN_MILESTONE_AMOUNT, 1_000_000_000_000e6);
         uint32 reviewWindow = uint32(bound(uint256(rawReviewWindow), 1, 30 days));
         uint16 feeBps = uint16(bound(uint256(rawFeeBps), 0, 2_000));
 
