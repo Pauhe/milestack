@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {
     AUTHORITY_MODEL_MVP,
     AUTHORITY_MODEL_WIDENED_V1,
@@ -43,7 +44,12 @@ import {
 } from "./MilestackErrors.sol";
 import "./MilestackEvents.sol";
 
-contract MilestoneEscrow {
+/// @dev SECURITY INVARIANT: `dealConfig.token` MUST be a plain non-callback
+/// ERC-20 (Base USDC). The contract is CEI-ordered and additionally guarded by
+/// ReentrancyGuard, but it assumes the token does not invoke a recipient hook on
+/// transfer/transferFrom. The factory fixes the token to its immutable `usdc`,
+/// so a hook-bearing token cannot be injected through the supported deploy path.
+contract MilestoneEscrow is ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     DealConfig public dealConfig;
@@ -117,7 +123,7 @@ contract MilestoneEscrow {
         return milestones[milestoneId];
     }
 
-    function fundMilestone(uint256 milestoneId) external {
+    function fundMilestone(uint256 milestoneId) external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Fund, milestoneId);
         address fundingSource = _payerForAction(msg.sender, AuthorityAction.Fund);
         if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
@@ -139,7 +145,7 @@ contract MilestoneEscrow {
         emit MilestoneFunded(milestoneId, milestone.amount);
     }
 
-    function fundAllMilestones() external {
+    function fundAllMilestones() external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Fund, currentMilestoneIndex);
         address fundingSource = _payerForAction(msg.sender, AuthorityAction.Fund);
         if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
@@ -191,7 +197,7 @@ contract MilestoneEscrow {
         emit MilestoneSubmitted(milestoneId, evidenceHash, submittedAt, reviewDeadline);
     }
 
-    function approveMilestone(uint256 milestoneId) external {
+    function approveMilestone(uint256 milestoneId) external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Approve, milestoneId);
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
 
@@ -207,7 +213,7 @@ contract MilestoneEscrow {
         emit MilestoneApproved(milestoneId);
     }
 
-    function claimAfterReviewWindow(uint256 milestoneId) external {
+    function claimAfterReviewWindow(uint256 milestoneId) external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Claim, milestoneId);
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
 
@@ -240,6 +246,7 @@ contract MilestoneEscrow {
 
     function resolveDispute(uint256 milestoneId, uint256 buyerAmount, uint256 sellerAmount)
         external
+        nonReentrant
     {
         _requireAction(msg.sender, AuthorityAction.Resolve, milestoneId);
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
@@ -537,6 +544,11 @@ contract MilestoneEscrow {
         milestone.sellerAward = sellerAmount;
         _finalizeMilestone(milestone, MilestoneStatus.PaidOut);
 
+        // Effects before interactions: update accounting before any token transfer
+        // so re-entrancy or a hook-bearing token can never observe stale totals.
+        totalReleasedToSeller += sellerAmount;
+        totalFeesCollected += feeAmount;
+
         if (sellerAmount > 0) {
             _safeTransfer(dealConfig.seller, sellerAmount);
         }
@@ -544,9 +556,6 @@ contract MilestoneEscrow {
         if (feeAmount > 0) {
             _safeTransfer(dealConfig.feeRecipient, feeAmount);
         }
-
-        totalReleasedToSeller += sellerAmount;
-        totalFeesCollected += feeAmount;
 
         emit MilestoneClaimed(milestoneId, sellerAmount, feeAmount);
     }
