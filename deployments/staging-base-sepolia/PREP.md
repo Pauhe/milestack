@@ -75,9 +75,21 @@ scripts/with-staging-env.sh scripts/verify-staging-s03-operability.sh
 # 4. Stand up staging services for manual use
 cd backend && DEPLOYMENT_ENV=staging-base-sepolia \
   RPC_URL=https://base-sepolia-rpc.publicnode.com PORT=4200 npm run dev
-cd web && NEXT_PUBLIC_DEPLOYMENT_ENV=staging-base-sepolia NEXT_PUBLIC_CHAIN_ID=84532 \
-  NEXT_PUBLIC_BACKEND_URL=http://127.0.0.1:4200 PORT=3200 npm run dev
+# Web runs a launch-representative production build (next build && next start),
+# NOT next dev. The launcher bakes the staging chain config and the demo escrow
+# (the seeded dispute deal) into the build — NEXT_PUBLIC_* are inlined at build.
+scripts/staging-web.sh serve     # builds first if .next is missing; serves on :3200
 ```
+
+### Demo route
+
+The landing "Open demo deal" and the nav Deal/Milestone/Dispute links point at
+`/deals/demo-deal`, which resolves to `NEXT_PUBLIC_DEFAULT_ESCROW_ADDRESS`.
+`scripts/staging-web.sh` sets it to the seeded **dispute** deal so the overview,
+milestone, and dispute screens all render real end-to-end data (the dispute deal
+carries the full created→funded→submitted→disputed→resolved lifecycle).
+Override with `STAGING_DEMO_ESCROW=0x...`. Re-run `scripts/staging-web.sh build`
+after reseeding so the new address is baked in.
 
 ## Closed alpha (seeded 2026-06-10)
 

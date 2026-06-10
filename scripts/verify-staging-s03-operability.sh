@@ -306,22 +306,23 @@ fi
 
 phase_begin "web-staging-config"
 web_ok=0
-# Next 16 refuses a second dev server per project dir, so reuse a staging web
-# that is already serving (the persistent stand-up instance) when present.
+# Launch-representative staging runs a production build (next start), not next
+# dev. Reuse a staging web that is already serving (the persistent stand-up
+# instance); otherwise build+serve via scripts/staging-web.sh.
 if curl --fail --silent --show-error "${WEB_URL}" >/dev/null 2>&1; then
   web_ok=1
 else
   (
-    cd "${ROOT_DIR}/web"
-    NEXT_PUBLIC_DEPLOYMENT_ENV="${DEPLOY_ENVIRONMENT}" \
-    NEXT_PUBLIC_CHAIN_ID="${CHAIN_ID}" \
-    NEXT_PUBLIC_BACKEND_URL="${BACKEND_URL}" \
-    PORT="${WEB_PORT}" \
-    npm run dev
+    DEPLOY_ENVIRONMENT="${DEPLOY_ENVIRONMENT}" \
+    CHAIN_ID="${CHAIN_ID}" \
+    BACKEND_URL="${BACKEND_URL}" \
+    STAGING_WEB_PORT="${WEB_PORT}" \
+    "${ROOT_DIR}/scripts/staging-web.sh" serve
   ) >"${WEB_LOG_PATH}" 2>&1 &
   MANAGED_WEB_PID=$!
 
-  for ((i=1; i<=120; i++)); do
+  # Allow up to ~200s: a cold start may run `next build` before `next start`.
+  for ((i=1; i<=400; i++)); do
     if curl --fail --silent --show-error "${WEB_URL}" >/dev/null 2>&1; then
       web_ok=1
       break
