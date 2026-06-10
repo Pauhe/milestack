@@ -1,5 +1,6 @@
 import localManifest from "../../deployments/local/manifest.json" with { type: "json" };
 import rehearsalLocalManifest from "../../deployments/rehearsal-local/manifest.json" with { type: "json" };
+import stagingBaseSepoliaManifest from "../../deployments/staging-base-sepolia/manifest.json" with { type: "json" };
 import { getAddress } from "viem";
 
 export type DeploymentManifest = typeof localManifest;
@@ -7,6 +8,7 @@ export type DeploymentManifest = typeof localManifest;
 const manifests = {
   local: localManifest,
   "rehearsal-local": rehearsalLocalManifest,
+  "staging-base-sepolia": stagingBaseSepoliaManifest,
 } as const satisfies Record<string, DeploymentManifest>;
 
 export type DeploymentEnvironment = keyof typeof manifests;

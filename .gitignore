@@ -52,3 +52,8 @@ deployments/rehearsal-local/rehearsal-verification.json
 deployments/rehearsal-local/rehearsal-recovery-verification.json
 deployments/rehearsal-local/operability-verification.json
 deployments/rehearsal-local/browser-evidence/playwright-output/
+
+# ── Staging gate evidence (regenerable, leaks absolute paths) ──
+deployments/staging-base-sepolia/recovery-verification.json
+deployments/staging-base-sepolia/operability-verification.json
+contracts/broadcast/**/dry-run/

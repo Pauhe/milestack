@@ -1,11 +1,13 @@
 import localManifest from "../../../deployments/local/manifest.json";
 import rehearsalLocalManifest from "../../../deployments/rehearsal-local/manifest.json";
+import stagingBaseSepoliaManifest from "../../../deployments/staging-base-sepolia/manifest.json";
 
 type DeploymentManifest = typeof localManifest;
 
 const manifests = {
   local: localManifest,
   "rehearsal-local": rehearsalLocalManifest,
+  "staging-base-sepolia": stagingBaseSepoliaManifest,
 } as const satisfies Record<string, DeploymentManifest>;
 
 export type DeploymentEnvironment = keyof typeof manifests;
