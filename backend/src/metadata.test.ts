@@ -4,10 +4,32 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { deriveMetadataTruth, loadAndVerifyMetadata } from "./metadata.js";
+import { canonicalJsonStringify, deriveMetadataTruth, hashCanonicalJson, loadAndVerifyMetadata } from "./metadata.js";
 
-test("loadAndVerifyMetadata verifies local metadata against expected hash", async () => {
-  const expectedHash = "0x6104564d6681687f9a7c30ad862fbbfca86c58bd6a2e15bdcc36186fa5e70ec7";
+test("canonicalJsonStringify hashes identically regardless of key order", () => {
+  const a = { version: 1, title: "Deal", milestones: [{ id: 0, title: "M0" }] };
+  const b = { milestones: [{ title: "M0", id: 0 }], title: "Deal", version: 1 };
+
+  assert.equal(canonicalJsonStringify(a), canonicalJsonStringify(b));
+  assert.equal(hashCanonicalJson(a), hashCanonicalJson(b));
+});
+
+test("canonicalJsonStringify sorts nested object keys recursively", () => {
+  const nested = { z: { b: 2, a: { y: true, x: false } }, a: 1 };
+  assert.equal(canonicalJsonStringify(nested), '{"a":1,"z":{"a":{"x":false,"y":true},"b":2}}');
+});
+
+test("canonicalJsonStringify preserves array element order", () => {
+  const withArrays = { items: [3, 1, 2], nested: [{ b: 1, a: [2, 1] }] };
+  assert.equal(canonicalJsonStringify(withArrays), '{"items":[3,1,2],"nested":[{"a":[2,1],"b":1}]}');
+
+  const reordered = { items: [1, 2, 3], nested: [{ b: 1, a: [2, 1] }] };
+  assert.notEqual(hashCanonicalJson(withArrays), hashCanonicalJson(reordered), "array order must stay significant");
+});
+
+test("loadAndVerifyMetadata verifies local metadata against expected canonical hash", async () => {
+  // SR-15: canonical hash (sorted keys, no whitespace) of web/public/demo/deal-metadata.json.
+  const expectedHash = "0x3e3f6498a55d8ef4720dff893e16d7e55db18149939996177ceec280d437d3b9";
   const result = await loadAndVerifyMetadata("/demo/deal-metadata.json", expectedHash);
 
   assert.equal(result.verified, true);

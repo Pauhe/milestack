@@ -80,6 +80,9 @@ const trackedEventNames = new Set([
   "MilestoneDisputed",
   "DisputeResolved",
   "MilestoneCancelled",
+  "MilestoneReclaimed",
+  "PayoutCredited",
+  "Withdrawn",
   "DealCompleted",
   "DealCancelled",
 ]);
@@ -653,6 +656,32 @@ function applyEscrowLifecycleEvent(escrow: RebuildEscrow, event: ParsedEventEnve
       milestone.status = milestoneTerminalStatus.cancelled;
       break;
     }
+    case "MilestoneReclaimed": {
+      if (!milestone) {
+        return;
+      }
+
+      // SR-01: buyer reclaimed a funded-but-never-submitted milestone. The
+      // contract refunds the full amount (no fee), finalizes the milestone as
+      // Refunded, and advances the deal — mirroring a DisputeResolved with
+      // sellerAmount == 0. Deal completion on the last milestone arrives as a
+      // separate DealCompleted event in the same transaction.
+      const reclaimedAmount = asBigInt(event.payload.amount, "MilestoneReclaimed.amount");
+
+      milestone.buyerAward = reclaimedAmount;
+      milestone.sellerAward = 0n;
+      milestone.status = milestoneTerminalStatus.refunded;
+
+      escrow.totalRefundedToBuyer += reclaimedAmount;
+
+      advanceCurrentMilestoneIfTerminal(escrow, milestoneId ?? 0);
+      break;
+    }
+    // PayoutCredited / Withdrawn are timeline-only (SR-02 pull payments). The
+    // web reads pendingWithdrawals on chain, so no read-model projection here.
+    case "PayoutCredited":
+    case "Withdrawn":
+      break;
     case "DealCompleted": {
       escrow.dealStatus = dealCompletedStatus;
       break;
@@ -788,6 +817,12 @@ function summarizeBaseEvent(eventName: string) {
       return "Arbiter resolved disputed milestone";
     case "MilestoneCancelled":
       return "Remaining milestone cancelled";
+    case "MilestoneReclaimed":
+      return "Buyer reclaimed unsubmitted milestone funds";
+    case "PayoutCredited":
+      return "Payout credited for withdrawal";
+    case "Withdrawn":
+      return "Recipient withdrew available funds";
     case "DealCompleted":
       return "Deal completed";
     case "DealCancelled":
@@ -896,6 +931,7 @@ export function deriveActorRole(eventName: string, context?: TimelineSummaryCont
     case "MilestoneFunded":
     case "MilestoneApproved":
     case "MilestoneDisputed":
+    case "MilestoneReclaimed":
       return "buyer";
     case "MilestoneSubmitted":
       return "seller";

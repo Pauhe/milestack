@@ -24,6 +24,7 @@ import {
   getEventCount,
   getMetadataCache,
   getMilestone,
+  getTimeline,
   getUserRoleStats,
   upsertMetadataCache,
 } from "./repository.js";
@@ -1040,6 +1041,10 @@ function encodeNonIndexedData(eventName: string, args: Record<string, PrimitiveA
     return (padUint(BigInt(args.sellerAmount ?? 0n)) + padUint(BigInt(args.feeAmount ?? 0n)).slice(2)) as `0x${string}`;
   }
 
+  if (eventName === "MilestoneReclaimed" || eventName === "PayoutCredited" || eventName === "Withdrawn") {
+    return padUint(BigInt(args.amount ?? 0n));
+  }
+
   if (eventName === "WidenedAuthorityConfigured") {
     return (padUint(BigInt(args.participantCount ?? 0n)) + padUint(BigInt(args.delegationCount ?? 0n)).slice(2)) as `0x${string}`;
   }
@@ -1063,6 +1068,142 @@ function padAddress(value: string): `0x${string}` {
 function padUint(value: bigint): `0x${string}` {
   return `0x${value.toString(16).padStart(64, "0")}`;
 }
+
+test("syncIndexer projects MilestoneReclaimed as a full refund and keeps PayoutCredited/Withdrawn timeline-only", async () => {
+  await resetDb();
+
+  const client = createMockClient();
+  const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
+
+  client.seed(factoryAddress, [
+    createLog(
+      escrowFactoryAbi,
+      "EscrowCreated",
+      {
+        escrow: ESCROW_ADDRESS,
+        buyer: BUYER,
+        seller: SELLER,
+        arbiter: ARBITER,
+        token: TOKEN,
+        milestoneCount: 2n,
+        metadataHash: METADATA_HASH,
+      },
+      100n,
+      makeTxHash(13000),
+      0
+    ),
+  ]);
+
+  client.seed(ESCROW_ADDRESS, [
+    createLog(milestoneEscrowAbi, "MilestoneFunded", { milestoneId: 0n, amount: 1000n }, 101n, makeTxHash(13001), 0),
+    createLog(milestoneEscrowAbi, "MilestoneReclaimed", { milestoneId: 0n, amount: 1000n }, 150n, makeTxHash(13002), 0),
+    createLog(milestoneEscrowAbi, "PayoutCredited", { recipient: BUYER, amount: 1000n }, 150n, makeTxHash(13002), 1),
+    createLog(milestoneEscrowAbi, "MilestoneFunded", { milestoneId: 1n, amount: 500n }, 151n, makeTxHash(13003), 0),
+    createLog(milestoneEscrowAbi, "MilestoneReclaimed", { milestoneId: 1n, amount: 500n }, 190n, makeTxHash(13004), 0),
+    createLog(milestoneEscrowAbi, "PayoutCredited", { recipient: BUYER, amount: 500n }, 190n, makeTxHash(13004), 1),
+    createLog(milestoneEscrowAbi, "DealCompleted", {}, 190n, makeTxHash(13004), 2),
+    createLog(milestoneEscrowAbi, "Withdrawn", { recipient: BUYER, amount: 1500n }, 195n, makeTxHash(13005), 0),
+  ]);
+
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({ metadataUrl, verified: true, payload: METADATA_JSON, error: null }));
+
+  try {
+    const result = await syncIndexer();
+    assert.equal(result.insertedEventCount, 9);
+
+    const milestone0 = await getMilestone(31337, ESCROW_ADDRESS, 0);
+    assert.ok(milestone0);
+    assert.equal(milestone0.status, 8, "reclaim must finalize the milestone as Refunded");
+    assert.equal(milestone0.buyer_award, "1000");
+    assert.equal(milestone0.seller_award, "0");
+
+    const milestone1 = await getMilestone(31337, ESCROW_ADDRESS, 1);
+    assert.ok(milestone1);
+    assert.equal(milestone1.status, 8);
+    assert.equal(milestone1.buyer_award, "500");
+
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
+    assert.ok(escrow);
+    assert.equal(escrow.total_funded, "1500");
+    assert.equal(escrow.total_refunded_to_buyer, "1500");
+    assert.equal(escrow.total_released_to_seller, "0");
+    assert.equal(escrow.total_fees_collected, "0");
+    assert.equal(escrow.current_milestone_index, 1, "reclaim of a non-last milestone advances the index");
+    assert.equal(escrow.deal_status, dealStatusCompleted, "DealCompleted emitted with the last reclaim completes the deal");
+
+    const timeline = await getTimeline(31337, ESCROW_ADDRESS);
+    const summariesByEvent = new Map(timeline.map((row) => [row.event_name, row.summary]));
+    assert.equal(summariesByEvent.get("MilestoneReclaimed"), "Buyer reclaimed unsubmitted milestone funds");
+    assert.equal(summariesByEvent.get("PayoutCredited"), "Payout credited for withdrawal");
+    assert.equal(summariesByEvent.get("Withdrawn"), "Recipient withdrew available funds");
+    assert.equal(timeline.filter((row) => row.event_name === "PayoutCredited").length, 2);
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
+test("rebuildIndexerFromPersistedEvents advances past a reclaimed milestone without completing the deal early", async () => {
+  await resetDb();
+
+  const chainId = 31337;
+  const client = createMockClient();
+  setIndexerPublicClient(client);
+
+  await insertEventRow(
+    chainId,
+    "10",
+    makeTxHash(14000),
+    "0",
+    ESCROW_ADDRESS,
+    "EscrowCreated",
+    "Escrow deployed",
+    JSON.stringify({
+      escrow: ESCROW_ADDRESS,
+      buyer: BUYER,
+      seller: SELLER,
+      arbiter: ARBITER,
+      token: TOKEN,
+      milestoneCount: "2",
+      metadataHash: METADATA_HASH,
+    })
+  );
+  await insertEventRow(chainId, "11", makeTxHash(14001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: "0", amount: "700" }));
+  await insertEventRow(chainId, "12", makeTxHash(14002), "0", ESCROW_ADDRESS, "MilestoneReclaimed", "Buyer reclaimed unsubmitted milestone funds", JSON.stringify({ milestoneId: "0", amount: "700" }));
+  await insertEventRow(chainId, "12", makeTxHash(14002), "1", ESCROW_ADDRESS, "PayoutCredited", "Payout credited for withdrawal", JSON.stringify({ recipient: BUYER, amount: "700" }));
+
+  await upsertMetadataCache({
+    metadataHash: METADATA_HASH,
+    metadataUrl: "mock://metadata",
+    verified: true,
+    payloadJson: JSON.stringify(METADATA_JSON),
+    error: null,
+    updatedAtBlock: "12",
+  });
+
+  try {
+    const result = await rebuildIndexerFromPersistedEvents();
+    assert.equal(result.replayedEventCount, 4);
+
+    const milestone0 = await getMilestone(chainId, ESCROW_ADDRESS, 0);
+    assert.ok(milestone0);
+    assert.equal(milestone0.status, 8);
+    assert.equal(milestone0.buyer_award, "700");
+
+    const milestone1 = await getMilestone(chainId, ESCROW_ADDRESS, 1);
+    assert.ok(milestone1);
+    assert.equal(milestone1.status, 0, "next milestone stays untouched by the reclaim");
+
+    const escrow = await getEscrow(chainId, ESCROW_ADDRESS);
+    assert.ok(escrow);
+    assert.equal(escrow.current_milestone_index, 1);
+    assert.equal(escrow.deal_status, 1, "deal stays active until a DealCompleted event arrives");
+    assert.equal(escrow.total_refunded_to_buyer, "700");
+  } finally {
+    resetIndexerPublicClient();
+  }
+});
 
 test("syncIndexer clamps a maliciously large milestoneCount on EscrowCreated", async () => {
   await resetDb();

@@ -39,7 +39,7 @@ export type MetadataTruth = {
 export async function loadAndVerifyMetadata(metadataUrl: string, expectedHash: string): Promise<VerifiedMetadata> {
   try {
     const payload = await loadMetadataPayload(metadataUrl);
-    const actualHash = hashJson(payload);
+    const actualHash = hashCanonicalJson(payload);
 
     return {
       metadataUrl,
@@ -217,6 +217,33 @@ async function loadMetadataPayload(metadataUrl: string): Promise<Record<string, 
   return parsed;
 }
 
-function hashJson(value: unknown): `0x${string}` {
-  return keccak256(stringToHex(JSON.stringify(value)));
+// SR-15: canonical metadata hashing.
+//
+// Producer (web) and verifier (backend) MUST agree on the exact byte string that
+// gets hashed, otherwise legitimate metadata verifies as "mismatched" purely
+// because of JSON key order. Both sides therefore use the identical algorithm:
+// recursively sort object keys (arrays keep their order), JSON.stringify with no
+// extra whitespace, then keccak256(stringToHex(...)).
+//
+// Deals created before canonicalization (whose onchain hash was computed over a
+// non-canonical key order) will verify as "mismatched" against re-fetched
+// payloads. This is acceptable: staging is being re-seeded with canonical hashes.
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .map((k) => [k, canonicalize((value as Record<string, unknown>)[k])])
+    );
+  }
+  return value;
+}
+
+export function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(canonicalize(value));
+}
+
+export function hashCanonicalJson(value: unknown): `0x${string}` {
+  return keccak256(stringToHex(canonicalJsonStringify(value)));
 }

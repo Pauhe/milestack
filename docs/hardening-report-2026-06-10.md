@@ -93,3 +93,40 @@ container (or SQLite).
    must claim). The web app needs a "claim your funds" surface + indexer
    support for `PayoutCredited`/`Withdrawn` events before the next deploy
    ships. Not started here (blocked on the redeploy decision).
+
+## Addendum — SR-14 / SR-15 backend follow-through (same day)
+
+### SR-14 — read-API hardening (`backend/src/index.ts`)
+- **Rate limiting** (`express-rate-limit`) on all routes. Defaults: 120
+  requests / 60 s / IP. Env knobs:
+  - `RATE_LIMIT_MAX` — max requests per window (default `120`).
+  - `RATE_LIMIT_WINDOW_MS` — window length in ms (default `60000`).
+  - `RATE_LIMIT_DISABLED=1|true` — disables the limiter entirely. Also
+    disabled when `NODE_ENV=test`. Set the flag for the staging gate scripts
+    (they burst health polls); leave both unset in production.
+- **CORS**: `CORS_ORIGINS` (comma-separated origins) restricts cross-origin
+  access to exactly those origins; unset allows any origin (`*`) — the
+  pre-hardening behavior, kept as the documented dev default.
+- **Body size**: JSON request bodies capped at 100 kb.
+- **Pagination** on `GET /discover` and `GET /escrows/:address/timeline`:
+  `limit` (default 50, clamped to 1–200) and `offset` query params; responses
+  now carry `page: { limit, offset, total, hasMore }` alongside the unchanged
+  `items`/`freshness`/`truth` fields, so existing consumers (web
+  `lib/backend.ts`, staging gate scripts) are unaffected for small datasets.
+  Timeline claim-attribution context is computed over the full event list, so
+  truth semantics are identical across page boundaries.
+
+### SR-15 — canonical metadata hashing (`backend/src/metadata.ts`)
+- Verifier now hashes `keccak256(stringToHex(canonicalJsonStringify(payload)))`
+  where `canonicalJsonStringify` recursively sorts object keys (arrays keep
+  order) and emits compact JSON. The web producer uses the identical
+  algorithm — producer and verifier MUST stay in lockstep.
+- Deals whose onchain hash predates canonicalization will verify as
+  `mismatched`; acceptable because staging is being re-seeded.
+
+### Indexer (SR-01/SR-02 follow-through, `backend/src/indexer.ts`)
+- New tracked events: `MilestoneReclaimed` (projects a full refund — milestone
+  → `Refunded(8)`, `buyerAward` = amount, `totalRefundedToBuyer` +=, milestone
+  index advance; `DealCompleted` in the same tx completes the deal),
+  `PayoutCredited` and `Withdrawn` (timeline-only; the web reads
+  `pendingWithdrawals` on chain). Unknown/untracked events remain ignored.

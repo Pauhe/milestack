@@ -641,3 +641,215 @@ test("POST /sync stays open when SYNC_AUTH_TOKEN is unset", async () => {
 
   resetIndexerPublicClient();
 });
+
+// --- SR-14: read-API hardening -----------------------------------------------
+
+type EnvPatch = Record<string, string | undefined>;
+
+async function withEnv<T>(patch: EnvPatch, run: () => Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(patch)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+async function withServer<T>(run: (request: (path: string, init?: RequestInit) => Promise<Response>) => Promise<T>): Promise<T> {
+  const app = createApp();
+  const server = app.listen(0);
+
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Could not resolve ephemeral test port");
+    }
+
+    const base = `http://127.0.0.1:${address.port}`;
+    return await run((path, init) => fetch(`${base}${path}`, init));
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
+test("rate limiting returns 429 beyond RATE_LIMIT_MAX when enforcement is on", async () => {
+  await resetDb();
+  resetLoopState();
+
+  await withEnv(
+    { NODE_ENV: "production", RATE_LIMIT_DISABLED: undefined, RATE_LIMIT_MAX: "2", RATE_LIMIT_WINDOW_MS: "60000" },
+    () =>
+      withServer(async (request) => {
+        const first = await request("/health");
+        assert.equal(first.status, 200);
+        assert.ok(first.headers.get("ratelimit-policy") ?? first.headers.get("ratelimit"), "standard RateLimit headers should be present");
+
+        const second = await request("/health");
+        assert.equal(second.status, 200);
+
+        const third = await request("/health");
+        assert.equal(third.status, 429, "requests beyond the limit must be rejected");
+      })
+  );
+});
+
+test("rate limiting is disabled under NODE_ENV=test and under RATE_LIMIT_DISABLED", async () => {
+  await resetDb();
+  resetLoopState();
+
+  await withEnv({ NODE_ENV: "test", RATE_LIMIT_DISABLED: undefined, RATE_LIMIT_MAX: "1" }, () =>
+    withServer(async (request) => {
+      for (let i = 0; i < 5; i += 1) {
+        const response = await request("/health");
+        assert.equal(response.status, 200, "NODE_ENV=test must bypass the rate limiter");
+      }
+    })
+  );
+
+  await withEnv({ NODE_ENV: "production", RATE_LIMIT_DISABLED: "1", RATE_LIMIT_MAX: "1" }, () =>
+    withServer(async (request) => {
+      for (let i = 0; i < 5; i += 1) {
+        const response = await request("/health");
+        assert.equal(response.status, 200, "RATE_LIMIT_DISABLED=1 must bypass the rate limiter");
+      }
+    })
+  );
+});
+
+test("CORS allows any origin when CORS_ORIGINS is unset (dev default)", async () => {
+  await resetDb();
+  resetLoopState();
+
+  await withEnv({ CORS_ORIGINS: undefined }, () =>
+    withServer(async (request) => {
+      const response = await request("/health", { headers: { origin: "https://anywhere.example" } });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("access-control-allow-origin"), "*");
+    })
+  );
+});
+
+test("CORS allows only configured origins when CORS_ORIGINS is set", async () => {
+  await resetDb();
+  resetLoopState();
+
+  await withEnv({ CORS_ORIGINS: "https://app.example.com, https://staging.example.com" }, () =>
+    withServer(async (request) => {
+      const allowed = await request("/health", { headers: { origin: "https://app.example.com" } });
+      assert.equal(allowed.status, 200);
+      assert.equal(allowed.headers.get("access-control-allow-origin"), "https://app.example.com");
+      assert.equal(allowed.headers.get("vary"), "Origin");
+
+      const denied = await request("/health", { headers: { origin: "https://evil.example.com" } });
+      assert.equal(denied.status, 200, "non-CORS consumers still get the payload; the browser enforces the deny");
+      assert.equal(denied.headers.get("access-control-allow-origin"), null, "disallowed origins must get no allow-origin header");
+
+      const preflight = await request("/health", {
+        method: "OPTIONS",
+        headers: { origin: "https://app.example.com", "access-control-request-method": "GET" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(preflight.headers.get("access-control-allow-origin"), "https://app.example.com");
+      assert.match(preflight.headers.get("access-control-allow-methods") ?? "", /GET/);
+    })
+  );
+});
+
+async function seedTimelineEvents(count: number) {
+  for (let i = 0; i < count; i += 1) {
+    await insertEvent({
+      chainId: deploymentManifest.chain.chainId,
+      blockNumber: String(100 + i),
+      txHash: `0x${(0xd000 + i).toString(16).padStart(64, "0")}`,
+      logIndex: "0",
+      escrowAddress: ESCROW_ADDRESS,
+      eventName: "MilestoneFunded",
+      summary: "Buyer funded milestone",
+      payloadJson: JSON.stringify({ milestoneId: "0", amount: String(i) }),
+    });
+  }
+}
+
+test("timeline pagination clamps limit, validates params, and stays backward compatible by default", async () => {
+  await resetDb();
+  resetLoopState();
+  await seedEscrow();
+  await seedTimelineEvents(3);
+
+  const unpaged = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline`);
+  assert.equal(unpaged.status, 200);
+  assert.equal((unpaged.body.items as unknown[]).length, 3, "defaults must return the full small dataset as before");
+  assert.deepEqual(unpaged.body.page, { limit: 50, offset: 0, total: 3, hasMore: false });
+
+  const firstPage = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?limit=2`);
+  assert.equal(firstPage.status, 200);
+  assert.equal((firstPage.body.items as unknown[]).length, 2);
+  assert.deepEqual(firstPage.body.page, { limit: 2, offset: 0, total: 3, hasMore: true });
+
+  const secondPage = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?limit=2&offset=2`);
+  assert.equal(secondPage.status, 200);
+  assert.equal((secondPage.body.items as unknown[]).length, 1);
+  assert.deepEqual(secondPage.body.page, { limit: 2, offset: 2, total: 3, hasMore: false });
+
+  const clamped = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?limit=5000`);
+  assert.equal(clamped.status, 200);
+  assert.equal((clamped.body.page as Record<string, unknown>).limit, 200, "limit must clamp to the maximum of 200");
+
+  const zeroLimit = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?limit=0`);
+  assert.equal(zeroLimit.status, 200);
+  assert.equal((zeroLimit.body.page as Record<string, unknown>).limit, 1, "limit=0 clamps up to 1");
+
+  const invalidLimit = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?limit=abc`);
+  assert.equal(invalidLimit.status, 400);
+  assert.match(String(invalidLimit.body.error), /limit/);
+
+  const negativeOffset = await jsonRequest(`/escrows/${ESCROW_ADDRESS}/timeline?offset=-1`);
+  assert.equal(negativeOffset.status, 400);
+  assert.match(String(negativeOffset.body.error), /offset/);
+});
+
+test("discover pagination slices items and reports total/hasMore", async () => {
+  await resetDb();
+  resetLoopState();
+  await seedEscrow();
+  await patchSyncHealthState({
+    status: "healthy",
+    phase: "idle",
+    lastSuccessfulBlock: 10n,
+    chainHeadSeen: 10n,
+    lagBlocks: 0n,
+    lastError: null,
+    lastSuccessfulAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const unpaged = await jsonRequest("/discover");
+  assert.equal(unpaged.status, 200);
+  assert.equal((unpaged.body.items as unknown[]).length, 1);
+  assert.deepEqual(unpaged.body.page, { limit: 50, offset: 0, total: 1, hasMore: false });
+
+  const offsetBeyond = await jsonRequest("/discover?offset=5");
+  assert.equal(offsetBeyond.status, 200);
+  assert.equal((offsetBeyond.body.items as unknown[]).length, 0);
+  assert.deepEqual(offsetBeyond.body.page, { limit: 50, offset: 5, total: 1, hasMore: false });
+
+  const invalid = await jsonRequest("/discover?limit=nope");
+  assert.equal(invalid.status, 400);
+  assert.match(String(invalid.body.error), /limit/);
+});

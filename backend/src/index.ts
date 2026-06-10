@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 
 import express from "express";
+import { rateLimit } from "express-rate-limit";
 import { getAddress } from "viem";
 
 import { backendConfig, deploymentManifest } from "./config.js";
@@ -519,9 +520,10 @@ function normalizeRoleStatsRows(rows: unknown, role: "buyer" | "seller" | "arbit
   return [selectRoleStats(validRows, role)];
 }
 
-function fallbackDiscoverPayload(freshness: EndpointFreshness, reason: string) {
+function fallbackDiscoverPayload(freshness: EndpointFreshness, reason: string, page: ReturnType<typeof buildPageInfo>) {
   return {
     items: [],
+    page,
     freshness: {
       ...freshness,
       degraded: true,
@@ -549,8 +551,135 @@ function fallbackDiscoverPayload(freshness: EndpointFreshness, reason: string) {
   };
 }
 
+// SR-14: read-API hardening — rate limiting, explicit CORS, body-size limits and
+// pagination. All knobs are read at createApp() time so tests and operators can
+// reconfigure via environment without rebuilding.
+
+const DEFAULT_RATE_LIMIT_MAX = 120;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_PAGE_LIMIT = 50;
+const MAX_PAGE_LIMIT = 200;
+const JSON_BODY_LIMIT = "100kb";
+
+function readBoundedIntegerEnv(name: string, fallback: number) {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// Rate limiting is disabled when NODE_ENV === "test" or RATE_LIMIT_DISABLED is
+// set to "1"/"true". The explicit flag exists for the staging gate scripts,
+// which burst health polls against a deployed backend and must not trip the
+// limiter; production deployments leave both unset.
+function rateLimitDisabled() {
+  if (process.env.NODE_ENV === "test") {
+    return true;
+  }
+
+  const flag = (process.env.RATE_LIMIT_DISABLED ?? "").trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
+// Explicit CORS policy: when CORS_ORIGINS (comma-separated) is set, only those
+// origins are allowed; unset allows any origin — the pre-hardening behavior,
+// kept as the documented dev default.
+function createCorsMiddleware(): express.RequestHandler {
+  const configured = (process.env.CORS_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/$/, "").toLowerCase())
+    .filter((origin) => origin.length > 0);
+
+  return (request, response, next) => {
+    const requestOrigin = request.header("origin");
+
+    if (configured.length === 0) {
+      response.setHeader("Access-Control-Allow-Origin", "*");
+    } else {
+      response.setHeader("Vary", "Origin");
+      if (requestOrigin && configured.includes(requestOrigin.replace(/\/$/, "").toLowerCase())) {
+        response.setHeader("Access-Control-Allow-Origin", requestOrigin);
+      }
+      // Disallowed origins get no Access-Control-Allow-Origin header at all,
+      // so the browser blocks the cross-origin read.
+    }
+
+    if (request.method === "OPTIONS") {
+      response.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+      response.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Sync-Token");
+      response.status(204).end();
+      return;
+    }
+
+    next();
+  };
+}
+
+type PaginationResult = { ok: true; limit: number; offset: number } | { ok: false; error: string };
+
+// limit defaults to 50 (max 200, clamped), offset defaults to 0. Values must be
+// non-negative integers; anything else is rejected explicitly instead of being
+// silently coerced.
+function parsePagination(query: Record<string, unknown>): PaginationResult {
+  const parseParam = (name: "limit" | "offset", fallback: number): number | null => {
+    const raw = query[name];
+    if (raw === undefined) {
+      return fallback;
+    }
+
+    if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+      return null;
+    }
+
+    return Number(raw);
+  };
+
+  const limit = parseParam("limit", DEFAULT_PAGE_LIMIT);
+  if (limit === null) {
+    return { ok: false, error: "limit must be a non-negative integer" };
+  }
+
+  const offset = parseParam("offset", 0);
+  if (offset === null) {
+    return { ok: false, error: "offset must be a non-negative integer" };
+  }
+
+  return {
+    ok: true,
+    limit: Math.min(Math.max(limit, 1), MAX_PAGE_LIMIT),
+    offset,
+  };
+}
+
+function buildPageInfo(limit: number, offset: number, total: number) {
+  return {
+    limit,
+    offset,
+    total,
+    hasMore: offset + limit < total,
+  };
+}
+
 export function createApp() {
   const app = express();
+
+  app.use(createCorsMiddleware());
+
+  if (!rateLimitDisabled()) {
+    app.use(
+      rateLimit({
+        windowMs: readBoundedIntegerEnv("RATE_LIMIT_WINDOW_MS", DEFAULT_RATE_LIMIT_WINDOW_MS),
+        limit: readBoundedIntegerEnv("RATE_LIMIT_MAX", DEFAULT_RATE_LIMIT_MAX),
+        standardHeaders: true,
+        legacyHeaders: false,
+      })
+    );
+  }
+
+  app.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   app.get("/health", async (_request, response) => {
     response.json({
@@ -587,12 +716,19 @@ export function createApp() {
     }
   });
 
-  app.get("/discover", async (_request, response) => {
+  app.get("/discover", async (request, response) => {
+    const pagination = parsePagination(request.query as Record<string, unknown>);
+    if (!pagination.ok) {
+      response.status(400).json({ error: pagination.error });
+      return;
+    }
+
     const freshness = await buildFreshness();
 
     try {
       const aggregates = await discoveryReaders.listDiscoveryAggregates(deploymentManifest.chain.chainId);
-      const rows = aggregates.map((aggregate): DiscoveryCardRow => {
+      const pagedAggregates = aggregates.slice(pagination.offset, pagination.offset + pagination.limit);
+      const rows = pagedAggregates.map((aggregate): DiscoveryCardRow => {
         const metadata = deriveMetadataTruth(aggregate.escrow.metadata_hash, aggregate.metadataCache ?? undefined);
         const buyerStats = normalizeRoleStatsRows(aggregate.roleStats.buyer, "buyer")[0];
         const sellerStats = normalizeRoleStatsRows(aggregate.roleStats.seller, "seller")[0];
@@ -654,6 +790,7 @@ export function createApp() {
 
       response.json({
         items: rows,
+        page: buildPageInfo(pagination.limit, pagination.offset, aggregates.length),
         freshness,
         truth: {
           listingContract: "informational_read_model_only",
@@ -667,7 +804,9 @@ export function createApp() {
         },
       });
     } catch (error) {
-      response.json(fallbackDiscoverPayload(freshness, `discover aggregation degraded: ${sanitizeErrorMessage(error)}`));
+      response.json(
+        fallbackDiscoverPayload(freshness, `discover aggregation degraded: ${sanitizeErrorMessage(error)}`, buildPageInfo(pagination.limit, pagination.offset, 0))
+      );
     }
   });
 
@@ -779,12 +918,22 @@ export function createApp() {
   });
 
   app.get("/escrows/:address/timeline", async (request, response) => {
+    const pagination = parsePagination(request.query as Record<string, unknown>);
+    if (!pagination.ok) {
+      response.status(400).json({ error: pagination.error });
+      return;
+    }
+
     try {
       const address = getAddress(request.params.address);
       const participants = await getEscrowParticipants(deploymentManifest.chain.chainId, address);
       const rawTimeline = (await getTimeline(deploymentManifest.chain.chainId, address)) as Array<{ event_name: string; payload_json: string; summary: string }>;
 
-      const timeline = rawTimeline.map((event, index) => {
+      // Adjacency context (previous/next event) is derived from the full event
+      // list so claim-attribution truth stays identical across page boundaries.
+      const pagedTimeline = rawTimeline.slice(pagination.offset, pagination.offset + pagination.limit);
+      const timeline = pagedTimeline.map((event, pageIndex) => {
+        const index = pagination.offset + pageIndex;
         const payload = JSON.parse(event.payload_json) as Record<string, unknown>;
         const previousPayload =
           index > 0 ? (JSON.parse(rawTimeline[index - 1]?.payload_json ?? "{}") as Record<string, unknown>) : null;
@@ -821,7 +970,11 @@ export function createApp() {
         };
       });
 
-      response.json({ items: timeline, freshness: await buildFreshness() });
+      response.json({
+        items: timeline,
+        page: buildPageInfo(pagination.limit, pagination.offset, rawTimeline.length),
+        freshness: await buildFreshness(),
+      });
     } catch (error) {
       response.status(400).json({ error: sanitizeErrorMessage(error) });
     }

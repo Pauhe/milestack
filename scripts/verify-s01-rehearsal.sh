@@ -125,6 +125,7 @@ if [[ "${MANAGE_BACKEND}" == "1" ]]; then
     DEPLOYMENT_ENV="${DEPLOY_ENVIRONMENT}" \
     RPC_URL="${RPC_URL}" \
     PORT="${BACKEND_PORT}" \
+    RATE_LIMIT_DISABLED="${RATE_LIMIT_DISABLED:-1}" \
     npm run dev
   ) >"${BACKEND_LOG_PATH}" 2>&1 &
   MANAGED_BACKEND_PID=$!

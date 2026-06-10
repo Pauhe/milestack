@@ -131,9 +131,12 @@ start_backend_managed() {
 
   (
     cd "${ROOT_DIR}/backend"
+    # The gate bursts health polls well past the SR-14 per-IP rate limit;
+    # the managed backend is gate-local, so the limiter is off by default here.
     DEPLOYMENT_ENV="${DEPLOY_ENVIRONMENT}" \
     RPC_URL="${RPC_URL}" \
     PORT="${BACKEND_PORT}" \
+    RATE_LIMIT_DISABLED="${RATE_LIMIT_DISABLED:-1}" \
     npm run dev
   ) >"${BACKEND_LOG_PATH}" 2>&1 &
   MANAGED_BACKEND_PID=$!

@@ -47,11 +47,24 @@ const seedPath = path.resolve(rootDir, "deployments", environment, "seeded-journ
 const artifactPath = path.resolve(rootDir, "deployments", environment, "journey-verification.json");
 
 // Seed escrows with the metadata hash of the frontend's default deal metadata so
-// the demo deal verifies onchain instead of showing "mismatched". Must mirror the
-// backend exactly: keccak256(stringToHex(JSON.stringify(JSON.parse(file)))).
+// the demo deal verifies onchain instead of showing "mismatched". SR-15: must
+// mirror the backend verifier and web producer exactly — canonical JSON
+// (recursively sorted object keys, arrays in order), then keccak256(stringToHex(...)).
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .sort()
+        .map((key) => [key, canonicalize((value as Record<string, unknown>)[key])])
+    );
+  }
+  return value;
+}
+
 const demoMetadataPath = path.resolve(rootDir, "web", "public", "demo", "deal-metadata.json");
 const demoMetadataHash = keccak256(
-  stringToHex(JSON.stringify(JSON.parse(fs.readFileSync(demoMetadataPath, "utf8"))))
+  stringToHex(JSON.stringify(canonicalize(JSON.parse(fs.readFileSync(demoMetadataPath, "utf8")))))
 );
 
 const milestoneAmount = BigInt(process.env.STAGING_MILESTONE_AMOUNT ?? "1000000"); // 1 USDC
