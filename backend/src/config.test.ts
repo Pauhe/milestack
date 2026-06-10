@@ -43,7 +43,7 @@ test("getDeploymentManifest resolves rehearsal-local manifest explicitly", async
 });
 
 test("getDeploymentManifest rejects unsupported deployment environment", async () => {
-  process.env.DEPLOYMENT_ENV = "staging-base-sepolia";
+  process.env.DEPLOYMENT_ENV = "production-base-mainnet";
 
   await assert.rejects(
     () => import(`./config.js?unsupported=${Date.now()}`),

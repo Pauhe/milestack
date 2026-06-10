@@ -39,7 +39,7 @@ describe("deployment manifest loader", () => {
   });
 
   it("throws for unsupported deployment environments", async () => {
-    process.env.NEXT_PUBLIC_DEPLOYMENT_ENV = "staging-base-sepolia";
+    process.env.NEXT_PUBLIC_DEPLOYMENT_ENV = "production-base-mainnet";
 
     const loader = await import(manifestModulePath);
 
