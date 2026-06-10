@@ -486,11 +486,17 @@ async function rebuildProjectionsFromEvents(
 }
 
 function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | null) {
+  // Defense in depth against lagging load-balanced RPC nodes: the sync cursor
+  // never moves backwards, regardless of which code path produced the block.
+  // A wiped database legitimately resets it to 0 and is unaffected by this floor.
+  const previousCursor = getSyncHealthState().lastSuccessfulBlock;
+  const flooredBlock = latestBlock > previousCursor ? latestBlock : previousCursor;
+
   const nowIso = new Date().toISOString();
   patchSyncHealthState({
-    lastSuccessfulBlock: latestBlock,
+    lastSuccessfulBlock: flooredBlock,
     lastSuccessfulAt: nowIso,
-    chainHeadSeen: latestBlock,
+    chainHeadSeen: flooredBlock,
     lagBlocks: 0n,
     phase: "idle",
     status: degradedError ? "stale" : "healthy",
@@ -498,7 +504,7 @@ function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | n
   });
 
   // Keep existing SQL-based implementation in sync until all callers migrate.
-  recomputeUserRoleStats(latestBlock.toString());
+  recomputeUserRoleStats(flooredBlock.toString());
 }
 
 function applyEscrowCreatedEvent(rebuildEscrows: Map<string, RebuildEscrow>, event: ParsedEventEnvelope) {

@@ -528,6 +528,39 @@ test("syncIndexer degrades on metadata load failure and heals on a later sync", 
   }
 });
 
+test("syncIndexer refuses to move the cursor backwards when the RPC head regresses", async () => {
+  resetDb();
+
+  const client = createMockClient();
+  seedHistory(client, { includeEscrowCreated: true });
+
+  let head = 200n;
+  setIndexerPublicClient({ ...client, getBlockNumber: async () => head });
+  setIndexerMetadataLoader(async (metadataUrl) => ({ metadataUrl, verified: true, payload: METADATA_JSON, error: null }));
+
+  try {
+    await syncIndexer();
+    assert.equal(getSyncHealthState().lastSuccessfulBlock, 200n);
+
+    head = 1n; // lagging load-balanced public RPC node
+    await assert.rejects(() => syncIndexer(), /refusing sync cursor regression/);
+
+    const healthAfterRegression = getSyncHealthState();
+    assert.equal(healthAfterRegression.lastSuccessfulBlock, 200n, "cursor must never move backwards");
+    assert.equal(healthAfterRegression.status, "failed");
+
+    head = 201n; // healthy node again
+    await syncIndexer();
+
+    const healedHealth = getSyncHealthState();
+    assert.equal(healedHealth.status, "healthy");
+    assert.equal(healedHealth.lastSuccessfulBlock, 201n);
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
 test("syncIndexer ignores non-EscrowCreated factory logs", async () => {
   resetDb();
 
