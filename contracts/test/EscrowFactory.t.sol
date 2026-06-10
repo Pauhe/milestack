@@ -51,7 +51,7 @@ contract EscrowFactoryTest is Test {
     EscrowFactory internal factory;
 
     function setUp() public {
-        factory = new EscrowFactory(USDC, FEE_RECIPIENT, 100);
+        factory = new EscrowFactory(USDC, FEE_RECIPIENT, 100, 30 days);
     }
 
     function testConstructorStoresImmutableConfig() public view {
@@ -63,15 +63,15 @@ contract EscrowFactoryTest is Test {
 
     function testConstructorRejectsZeroAddresses() public {
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new EscrowFactory(address(0), FEE_RECIPIENT, 100);
+        new EscrowFactory(address(0), FEE_RECIPIENT, 100, 30 days);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new EscrowFactory(USDC, address(0), 100);
+        new EscrowFactory(USDC, address(0), 100, 30 days);
     }
 
     function testConstructorRejectsInvalidFeeBps() public {
         vm.expectRevert(abi.encodeWithSelector(InvalidFeeBps.selector));
-        new EscrowFactory(USDC, FEE_RECIPIENT, 10_001);
+        new EscrowFactory(USDC, FEE_RECIPIENT, 10_001, 30 days);
     }
 
     function testOwnerCanPauseAndUnpauseCreation() public {
@@ -330,7 +330,7 @@ contract EscrowFactoryTest is Test {
         DeployEscrowFactory script = new DeployEscrowFactory();
         vm.expectRevert(bytes("PROTOCOL_FEE_BPS_OVERFLOW"));
         script.deployFromConfig(
-            0xA11CE, address(0x1234), address(0x5678), uint256(type(uint16).max) + 1
+            0xA11CE, address(0x1234), address(0x5678), uint256(type(uint16).max) + 1, 30 days
         );
     }
 

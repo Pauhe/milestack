@@ -18,6 +18,7 @@ import {
     InvalidMilestoneAmount,
     InvalidReviewWindow,
     InvalidFeeBps,
+    InvalidSubmissionTimeout,
     InvalidMetadataHash,
     Unauthorized,
     CreationPaused,
@@ -38,16 +39,27 @@ contract EscrowFactory {
     address public immutable feeRecipient;
     uint16 public immutable protocolFeeBps;
 
+    // SR-01: submission timeout applied to every escrow this factory creates. Each
+    // escrow stores it as a per-deal immutable; this is the sensible default.
+    uint32 public immutable defaultSubmissionTimeoutSeconds;
+
     address public immutable owner;
     bool public creationPaused;
 
-    constructor(address usdc_, address feeRecipient_, uint16 protocolFeeBps_) {
+    constructor(
+        address usdc_,
+        address feeRecipient_,
+        uint16 protocolFeeBps_,
+        uint32 defaultSubmissionTimeoutSeconds_
+    ) {
         if (usdc_ == address(0) || feeRecipient_ == address(0)) revert ZeroAddress();
         if (protocolFeeBps_ > 10_000) revert InvalidFeeBps();
+        if (defaultSubmissionTimeoutSeconds_ == 0) revert InvalidSubmissionTimeout();
 
         usdc = usdc_;
         feeRecipient = feeRecipient_;
         protocolFeeBps = protocolFeeBps_;
+        defaultSubmissionTimeoutSeconds = defaultSubmissionTimeoutSeconds_;
         owner = msg.sender;
     }
 
@@ -80,7 +92,8 @@ contract EscrowFactory {
             metadataHash: metadataHash
         });
 
-        MilestoneEscrow deployed = new MilestoneEscrow(config, milestones, _emptyWidenedConfig());
+        MilestoneEscrow deployed =
+            new MilestoneEscrow(config, milestones, _emptyWidenedConfig(), defaultSubmissionTimeoutSeconds);
         escrow = address(deployed);
 
         emit EscrowCreated(escrow, buyer, seller, arbiter, usdc, milestones.length, metadataHash);
@@ -107,7 +120,8 @@ contract EscrowFactory {
             metadataHash: metadataHash
         });
 
-        MilestoneEscrow deployed = new MilestoneEscrow(config, milestones, widenedConfig);
+        MilestoneEscrow deployed =
+            new MilestoneEscrow(config, milestones, widenedConfig, defaultSubmissionTimeoutSeconds);
         escrow = address(deployed);
 
         emit EscrowCreated(escrow, buyer, seller, arbiter, usdc, milestones.length, metadataHash);
@@ -273,7 +287,8 @@ contract EscrowFactory {
             return uint32(1 << uint8(AuthorityAction.Fund))
                 | uint32(1 << uint8(AuthorityAction.Approve))
                 | uint32(1 << uint8(AuthorityAction.Dispute))
-                | uint32(1 << uint8(AuthorityAction.Cancel));
+                | uint32(1 << uint8(AuthorityAction.Cancel))
+                | uint32(1 << uint8(AuthorityAction.Reclaim));
         }
 
         if (role == ParticipantRole.Seller) {

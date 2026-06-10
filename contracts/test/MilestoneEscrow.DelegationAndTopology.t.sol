@@ -54,8 +54,8 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
 
         token.mint(BUYER, 30_000e6);
 
-        mvpEscrow = new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig());
-        widenedEscrow = new MilestoneEscrow(_config(), _milestones(), _widenedConfig());
+        mvpEscrow = new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), 30 days);
+        widenedEscrow = new MilestoneEscrow(_config(), _milestones(), _widenedConfig(), 30 days);
 
         vm.prank(BUYER);
         token.approve(address(mvpEscrow), type(uint256).max);
@@ -167,7 +167,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidTopologyParticipant.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsForNoneParticipantRole() public {
@@ -177,7 +177,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidParticipantRole.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalBuyerMissing() public {
@@ -186,7 +186,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalSellerMissing() public {
@@ -195,7 +195,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalArbiterMissing() public {
@@ -204,7 +204,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsForSelfDelegation() public {
@@ -212,7 +212,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].delegate = config.delegations[0].delegator;
 
         vm.expectRevert(abi.encodeWithSelector(SelfDelegation.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsForInactiveDelegation() public {
@@ -220,7 +220,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].active = false;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsForZeroPermissionDelegation() public {
@@ -228,7 +228,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].permissions = 0;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsWhenDelegatorMissingFromTopology() public {
@@ -236,7 +236,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].delegator = STRANGER;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testConfigureWidenedAuthorityRevertsForPrivilegeEscalationPermissions() public {
@@ -244,13 +244,13 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[1].permissions = uint32(1 << uint8(AuthorityAction.Resolve));
 
         vm.expectRevert(abi.encodeWithSelector(PrivilegeEscalation.selector));
-        new MilestoneEscrow(_config(), _milestones(), config);
+        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
     }
 
     function testWidenedFundRevertsWhenBuyerDelegationPermissionRemoved() public {
         WidenedAuthorityConfig memory config = _widenedConfig();
         MilestoneEscrow escrowWithoutBuyerFundDelegation =
-            new MilestoneEscrow(_config(), _milestones(), config);
+            new MilestoneEscrow(_config(), _milestones(), config, 30 days);
 
         bytes32 buyerKey = keccak256(abi.encode(BUYER, DELEGATED_PERMISSIONS_SLOT));
         bytes32 buyerDelegateKey = keccak256(abi.encode(BUYER_DELEGATE, uint256(buyerKey)));
@@ -264,7 +264,7 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
     function testWidenedFundRevertsWhenDelegateNotInTopologyButDelegationExists() public {
         WidenedAuthorityConfig memory config = _widenedConfig();
         MilestoneEscrow escrowWithInactiveDelegate =
-            new MilestoneEscrow(_config(), _milestones(), config);
+            new MilestoneEscrow(_config(), _milestones(), config, 30 days);
 
         bytes32 topologyKey = keccak256(abi.encode(BUYER_DELEGATE, uint256(15)));
         vm.store(address(escrowWithInactiveDelegate), topologyKey, bytes32(0));

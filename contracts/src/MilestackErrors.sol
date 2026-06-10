@@ -32,3 +32,6 @@ error InvalidEvidenceHash();
 error InvalidDisputeHash();
 error InvalidResolutionSplit();
 error NothingToCancel();
+error InvalidSubmissionTimeout();
+error SubmissionWindowNotExpired();
+error NothingToWithdraw();

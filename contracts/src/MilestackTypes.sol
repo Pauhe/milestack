@@ -36,7 +36,8 @@ enum AuthorityAction {
     Claim,
     Dispute,
     Resolve,
-    Cancel
+    Cancel,
+    Reclaim
 }
 
 uint8 constant AUTHORITY_MODEL_MVP = 0;
@@ -49,6 +50,7 @@ uint32 constant PERMISSION_CLAIM = 1 << 3;
 uint32 constant PERMISSION_DISPUTE = 1 << 4;
 uint32 constant PERMISSION_RESOLVE = 1 << 5;
 uint32 constant PERMISSION_CANCEL = 1 << 6;
+uint32 constant PERMISSION_RECLAIM = 1 << 7;
 
 struct DealConfig {
     address buyer;
@@ -69,6 +71,7 @@ struct Milestone {
     uint256 amount;
     MilestoneStatus status;
     uint32 reviewWindowSeconds;
+    uint64 fundedAt;
     uint64 submittedAt;
     uint64 reviewDeadline;
     bytes32 evidenceHash;

@@ -50,7 +50,7 @@ contract MilestoneEscrowReentrancyTest is Test {
             protocolFeeBps: 100,
             metadataHash: keccak256("deal")
         });
-        escrow = new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig());
+        escrow = new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
     }
 
     function testReentrantTokenCannotReenterDuringPayout() public {

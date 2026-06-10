@@ -463,7 +463,7 @@ contract MilestoneEscrowFuzzTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: amount, reviewWindowSeconds: reviewWindow });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig());
+        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
 
         token.mint(BUYER, amount);
         vm.prank(BUYER);
@@ -494,7 +494,7 @@ contract MilestoneEscrowFuzzTest is Test {
         milestoneConfigs[1] =
             MilestoneConfig({ amount: amount1, reviewWindowSeconds: reviewWindow });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig());
+        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
     }
 
     function _deployTwoMilestoneEscrowWithFunding(

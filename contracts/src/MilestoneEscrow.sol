@@ -32,6 +32,9 @@ import {
     DeadlineNotReached,
     DeadlinePassed,
     NothingToCancel,
+    InvalidSubmissionTimeout,
+    SubmissionWindowNotExpired,
+    NothingToWithdraw,
     InvalidAuthorityModelVersion,
     InvalidTopologyParticipant,
     InvalidParticipantRole,
@@ -63,6 +66,11 @@ contract MilestoneEscrow is ReentrancyGuard {
 
     uint8 public authorityModelVersion;
 
+    /// @dev SR-01: seconds after a milestone is funded that the seller has to submit
+    /// before the buyer may reclaim the funds. Prevents a funded milestone with no
+    /// submission from locking the buyer's USDC forever on seller inaction.
+    uint32 public immutable submissionTimeoutSeconds;
+
     mapping(address => ParticipantRole) public topologyRole;
     mapping(address => bool) public topologyActive;
     mapping(address => mapping(address => uint32)) public delegatedPermissions;
@@ -72,12 +80,16 @@ contract MilestoneEscrow is ReentrancyGuard {
     constructor(
         DealConfig memory config,
         MilestoneConfig[] memory milestoneConfigs,
-        WidenedAuthorityConfig memory widenedConfig
+        WidenedAuthorityConfig memory widenedConfig,
+        uint32 submissionTimeoutSeconds_
     ) {
+        if (submissionTimeoutSeconds_ == 0) revert InvalidSubmissionTimeout();
+
         dealConfig = config;
         dealStatus = DealStatus.Draft;
         activeDisputeMilestoneId = type(uint256).max;
         authorityModelVersion = AUTHORITY_MODEL_MVP;
+        submissionTimeoutSeconds = submissionTimeoutSeconds_;
 
         _initializeMilestones(milestoneConfigs);
 
@@ -136,6 +148,7 @@ contract MilestoneEscrow is ReentrancyGuard {
         _safeTransferFrom(fundingSource, address(this), milestone.amount);
 
         milestone.status = MilestoneStatus.Funded;
+        milestone.fundedAt = uint64(block.timestamp);
         totalFunded += milestone.amount;
 
         if (dealStatus == DealStatus.Draft) {
@@ -164,8 +177,10 @@ contract MilestoneEscrow is ReentrancyGuard {
 
         _safeTransferFrom(fundingSource, address(this), totalToFund);
 
+        uint64 fundedAtNow = uint64(block.timestamp);
         for (uint256 i = currentMilestoneIndex; i < milestoneCount_; i++) {
             milestones[i].status = MilestoneStatus.Funded;
+            milestones[i].fundedAt = fundedAtNow;
             emit MilestoneFunded(i, milestones[i].amount);
         }
 
@@ -317,6 +332,32 @@ contract MilestoneEscrow is ReentrancyGuard {
         emit DealCancelled();
     }
 
+    /// @notice SR-01: buyer reclaims a funded milestone the seller never submitted.
+    /// @dev Closes the fund-lock where a Funded milestone with no submission had no
+    /// exit. The buyer is refunded in full (no protocol fee — no work was delivered)
+    /// once the submission window has elapsed with the milestone still in Funded.
+    function reclaimUnsubmittedMilestone(uint256 milestoneId) external nonReentrant {
+        _requireAction(msg.sender, AuthorityAction.Reclaim, milestoneId);
+        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
+        if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
+        if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
+
+        Milestone storage milestone = milestones[milestoneId];
+        if (milestone.status != MilestoneStatus.Funded) revert InvalidMilestoneState();
+        if (block.timestamp <= uint256(milestone.fundedAt) + submissionTimeoutSeconds) {
+            revert SubmissionWindowNotExpired();
+        }
+
+        uint256 refundAmount = milestone.amount;
+        milestone.buyerAward = refundAmount;
+        totalRefundedToBuyer += refundAmount;
+        _finalizeMilestone(milestone, MilestoneStatus.Refunded);
+
+        _safeTransfer(dealConfig.buyer, refundAmount);
+
+        emit MilestoneReclaimed(milestoneId, refundAmount);
+    }
+
     function _configureWidenedAuthority(WidenedAuthorityConfig memory widenedConfig) internal {
         if (widenedConfig.modelVersion != AUTHORITY_MODEL_WIDENED_V1) {
             revert InvalidAuthorityModelVersion();
@@ -410,6 +451,7 @@ contract MilestoneEscrow is ReentrancyGuard {
                     amount: milestoneConfigs[i].amount,
                     status: MilestoneStatus.PendingFunding,
                     reviewWindowSeconds: milestoneConfigs[i].reviewWindowSeconds,
+                    fundedAt: 0,
                     submittedAt: 0,
                     reviewDeadline: 0,
                     evidenceHash: bytes32(0),
@@ -473,6 +515,11 @@ contract MilestoneEscrow is ReentrancyGuard {
             return _isAuthorizedForRole(actor, dealConfig.arbiter, ParticipantRole.Arbiter, action);
         }
 
+        if (action == AuthorityAction.Reclaim) {
+            // SR-01: reclaiming an unsubmitted funded milestone is a buyer action.
+            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+        }
+
         if (action == AuthorityAction.Cancel) {
             // SR-07: cancellation of remaining unfunded milestones is buyer-only.
             // Allowing the seller to cancel let either party unilaterally terminate
@@ -520,7 +567,8 @@ contract MilestoneEscrow is ReentrancyGuard {
             return uint32(1 << uint8(AuthorityAction.Fund))
                 | uint32(1 << uint8(AuthorityAction.Approve))
                 | uint32(1 << uint8(AuthorityAction.Dispute))
-                | uint32(1 << uint8(AuthorityAction.Cancel));
+                | uint32(1 << uint8(AuthorityAction.Cancel))
+                | uint32(1 << uint8(AuthorityAction.Reclaim));
         }
 
         if (role == ParticipantRole.Seller) {
@@ -567,6 +615,13 @@ contract MilestoneEscrow is ReentrancyGuard {
 
         if (currentMilestoneIndex + 1 < milestones.length) {
             currentMilestoneIndex++;
+            // SR-01 fairness: if the next milestone was pre-funded (fundAllMilestones),
+            // restart its submission clock now that it becomes the actionable one, so a
+            // long prior milestone cannot pre-expire a seller's submission window.
+            Milestone storage next = milestones[currentMilestoneIndex];
+            if (next.status == MilestoneStatus.Funded) {
+                next.fundedAt = uint64(block.timestamp);
+            }
         } else {
             dealStatus = DealStatus.Completed;
             emit DealCompleted();

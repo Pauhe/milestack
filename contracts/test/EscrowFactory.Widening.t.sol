@@ -39,7 +39,7 @@ contract EscrowFactoryWideningTest is Test {
     EscrowFactory internal factory;
 
     function setUp() public {
-        factory = new EscrowFactory(USDC, FEE_RECIPIENT, 100);
+        factory = new EscrowFactory(USDC, FEE_RECIPIENT, 100, 30 days);
     }
 
     function testMvpCreateEscrowStillDeploysMvpAuthorityModel() public {

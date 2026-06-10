@@ -44,7 +44,7 @@ contract MilestoneEscrowHandler is Test {
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
         milestoneConfigs[1] = MilestoneConfig({ amount: 2_000e6, reviewWindowSeconds: 3 days });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig());
+        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
 
         token.mint(BUYER, 10_000e6);
         vm.prank(BUYER);
@@ -178,7 +178,7 @@ contract MilestoneEscrowHandlerZeroMilestones is Test {
 
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](0);
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig());
+        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
     }
 
     function deriveMilestoneIdForTest(uint256) external pure returns (uint256) {
