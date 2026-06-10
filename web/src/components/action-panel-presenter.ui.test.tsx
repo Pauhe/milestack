@@ -1,6 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
+// The presenter embeds the self-gating SwitchChainButton (wagmi-coupled). With a
+// disconnected wallet the button renders nothing, so these pure-markup assertions
+// are unaffected; the mock just satisfies the hook imports.
+vi.mock("wagmi", () => ({
+  useAccount: () => ({ isConnected: false, chainId: 84532 }),
+  useSwitchChain: () => ({ switchChain: () => {}, isPending: false, error: null }),
+}));
+
 import { ActionPanelWalletPanel, ActionPanelWorkflowPanel } from "@/components/action-panel-presenter";
 
 describe("action panel presenter components", () => {

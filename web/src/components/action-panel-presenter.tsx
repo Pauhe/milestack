@@ -6,6 +6,7 @@ import {
   WorkflowStatusRow,
   WorkflowSurfacePanel,
 } from "@/components/workflow-surface";
+import { SwitchChainButton } from "@/components/switch-chain-button";
 
 type WalletConnectorOption = {
   uid: string;
@@ -97,6 +98,8 @@ export function ActionPanelWalletPanel({
           {wrongChainMessage}
         </WorkflowCallout>
       ) : null}
+
+      <SwitchChainButton />
 
       {txHash ? (
         <WorkflowStatusRow

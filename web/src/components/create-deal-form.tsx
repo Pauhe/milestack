@@ -6,6 +6,7 @@ import { parseEventLogs, type Address, type Log } from "viem";
 import { useAccount, useConnect, useDisconnect, useWaitForTransactionReceipt, useWriteContract } from "wagmi";
 
 import { configuredChain } from "@/lib/chains";
+import { SwitchChainButton } from "@/components/switch-chain-button";
 import { escrowFactoryAbi } from "@/lib/contracts/escrow-factory-abi";
 import { normalizeAddress } from "@/lib/contracts/milestone-escrow";
 import {
@@ -185,7 +186,12 @@ export function CreateDealForm() {
           </div>
         )}
 
-        {isWrongChain ? <p className="status-text">Switch to {configuredChain.name} before deploying.</p> : null}
+        {isWrongChain ? (
+          <div className="stack-sm">
+            <p className="status-text">Switch to {configuredChain.name} before deploying.</p>
+            <SwitchChainButton />
+          </div>
+        ) : null}
         {!factoryAddress ? (
           <p className="status-text">Set `NEXT_PUBLIC_FACTORY_ADDRESS` to enable live escrow deployment.</p>
         ) : null}

@@ -53,6 +53,7 @@ vi.mock("viem", async () => {
 });
 
 vi.mock("wagmi", () => ({
+  useSwitchChain: () => ({ switchChain: () => {}, isPending: false, error: null }),
   useAccount: () => accountState,
   useConnect: () => ({
     connect: connectMock,

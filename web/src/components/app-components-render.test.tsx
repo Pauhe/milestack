@@ -6,6 +6,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("wagmi", () => ({
+  useSwitchChain: () => ({ switchChain: () => {}, isPending: false, error: null }),
   createConfig: vi.fn(() => ({ mocked: true })),
   http: vi.fn(() => ({})),
   useAccount: () => ({ address: undefined, chainId: 84532, isConnected: false }),
