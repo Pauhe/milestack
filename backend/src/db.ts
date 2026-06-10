@@ -342,6 +342,24 @@ export function getLastSyncedBlock() {
   return getSyncHealthState().lastSuccessfulBlock;
 }
 
+// The factory cannot emit events before its deployment block, so any persisted
+// sync cursor below deployBlock-1 is invalid by construction: either a fresh
+// database (cursor 0) or a cursor poisoned by a lagging load-balanced RPC node.
+// Reseeding to deployBlock-1 is always safe — event ingestion is idempotent.
+export function repairSyncCursor(manifestDeployBlock: bigint): boolean {
+  if (manifestDeployBlock <= 0n) {
+    return false;
+  }
+
+  const seedCursor = manifestDeployBlock - 1n;
+  if (getSyncHealthState().lastSuccessfulBlock >= seedCursor) {
+    return false;
+  }
+
+  patchSyncHealthState({ lastSuccessfulBlock: seedCursor });
+  return true;
+}
+
 export function setLastSyncedBlock(blockNumber: bigint) {
   patchSyncHealthState({
     lastSuccessfulBlock: blockNumber,

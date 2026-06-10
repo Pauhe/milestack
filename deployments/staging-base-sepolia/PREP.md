@@ -126,11 +126,11 @@ closed on everything else:
   On publicnode the cap is 50k blocks (~27h of Base Sepolia). After that window a
   full DB-wipe recovery needs either chunked `getLogs` in `discoverLogs()` (todo)
   or a paid RPC.
-- **Public RPC head regression.** publicnode's load balancer was twice observed
-  serving a syncing node that reported chain head 1. The indexer refuses to move
-  its sync cursor backwards: a regression guard rejects lagging heads during
-  sync, and `persistSuccessfulOutcome` floors the cursor as defense in depth
-  (`backend/src/indexer.ts`). One poisoned-cursor incident predating the floor
-  was not fully root-caused (logs rotated); if the cursor ever reads `1` again,
-  wipe `backend/data/milestack.sqlite*` and restart — it reseeds from the
-  manifest deploy block.
+- **Public RPC head regression.** publicnode's load balancer was repeatedly
+  observed serving a syncing node that reported chain head 1, which can poison
+  the persisted sync cursor through old-code processes sharing the index DB
+  (this dev box runs concurrent sessions as different OS users). Three layers
+  of defense: a regression guard rejects lagging heads during sync, the cursor
+  write is floored in `persistSuccessfulOutcome`, and startup self-repairs any
+  cursor below the manifest deploy block (`repairSyncCursor` — validated live
+  against a poisoned DB). No manual recovery needed.

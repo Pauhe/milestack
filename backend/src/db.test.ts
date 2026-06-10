@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { db, getLastSyncedBlock, getSyncHealthState, patchSyncHealthState, setLastSyncedBlock } from "./db.js";
+import { db, getLastSyncedBlock, getSyncHealthState, patchSyncHealthState, repairSyncCursor, setLastSyncedBlock } from "./db.js";
 
 function resetDb() {
   db.exec(`
@@ -369,4 +369,25 @@ test("events migration preserves rows from legacy events table without chain-awa
     migratedRows.map((row) => row.chain_id),
     [31337, 84532]
   );
+});
+
+test("repairSyncCursor seeds fresh databases and repairs cursors below the deploy block", () => {
+  resetDb();
+
+  const deployBlock = 42_658_329n;
+
+  assert.equal(repairSyncCursor(deployBlock), true, "fresh database (cursor 0) must seed");
+  assert.equal(getSyncHealthState().lastSuccessfulBlock, deployBlock - 1n);
+
+  patchSyncHealthState({ lastSuccessfulBlock: 1n });
+  assert.equal(repairSyncCursor(deployBlock), true, "poisoned cursor below deploy block must reseed");
+  assert.equal(getSyncHealthState().lastSuccessfulBlock, deployBlock - 1n);
+
+  patchSyncHealthState({ lastSuccessfulBlock: deployBlock + 100n });
+  assert.equal(repairSyncCursor(deployBlock), false, "healthy cursor must stay untouched");
+  assert.equal(getSyncHealthState().lastSuccessfulBlock, deployBlock + 100n);
+
+  patchSyncHealthState({ lastSuccessfulBlock: 1n });
+  assert.equal(repairSyncCursor(0n), false, "manifest without deploy block (local env) must not seed");
+  assert.equal(getSyncHealthState().lastSuccessfulBlock, 1n);
 });
