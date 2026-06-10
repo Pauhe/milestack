@@ -127,6 +127,15 @@ export async function syncIndexer() {
   try {
     discoveredHead = await activePublicClient.getBlockNumber();
 
+    // Load-balanced public RPCs can briefly serve a lagging or freshly syncing
+    // node. Persisting such a head would move the cursor backwards and strand
+    // the indexer on an unbounded getLogs range. Treat it as a failed attempt.
+    if (discoveredHead < syncBeforeRun.lastSuccessfulBlock) {
+      throw new Error(
+        `chain head ${discoveredHead} is behind last successful block ${syncBeforeRun.lastSuccessfulBlock}; refusing sync cursor regression`
+      );
+    }
+
     patchSyncHealthState({
       lastAttemptedBlock: discoveredHead,
       lastAttemptedAt: nowIso,
