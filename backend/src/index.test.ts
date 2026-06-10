@@ -584,3 +584,67 @@ test("health and discover degrade safely when metadata visibility is unknown and
     (deploymentManifest.config as { metadataVisibility?: string }).metadataVisibility = previousVisibility;
   }
 });
+
+test("POST /sync enforces SYNC_AUTH_TOKEN when configured", async () => {
+  resetDb();
+  resetLoopState();
+
+  setIndexerPublicClient({
+    chain: { id: deploymentManifest.chain.chainId },
+    getBlockNumber: async () => 7n,
+    getLogs: async () => [],
+  });
+
+  process.env.SYNC_AUTH_TOKEN = "s3cret-token";
+
+  const app = createApp();
+  const server = app.listen(0);
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Could not resolve ephemeral test port");
+    }
+    const base = `http://127.0.0.1:${address.port}/sync`;
+
+    const noToken = await fetch(base, { method: "POST" });
+    assert.equal(noToken.status, 401, "missing token must be rejected");
+
+    const wrongToken = await fetch(base, {
+      method: "POST",
+      headers: { authorization: "Bearer nope" },
+    });
+    assert.equal(wrongToken.status, 401, "wrong token must be rejected");
+
+    const goodToken = await fetch(base, {
+      method: "POST",
+      headers: { authorization: "Bearer s3cret-token" },
+    });
+    assert.equal(goodToken.status, 200, "correct token must be accepted");
+    const body = (await goodToken.json()) as Record<string, unknown>;
+    assert.equal(body.ok, true);
+  } finally {
+    delete process.env.SYNC_AUTH_TOKEN;
+    resetIndexerPublicClient();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+});
+
+test("POST /sync stays open when SYNC_AUTH_TOKEN is unset", async () => {
+  resetDb();
+  resetLoopState();
+  delete process.env.SYNC_AUTH_TOKEN;
+
+  setIndexerPublicClient({
+    chain: { id: deploymentManifest.chain.chainId },
+    getBlockNumber: async () => 9n,
+    getLogs: async () => [],
+  });
+
+  const result = await jsonRequest("/sync", "POST");
+  assert.equal(result.status, 200);
+  assert.equal(result.body.ok, true);
+
+  resetIndexerPublicClient();
+});

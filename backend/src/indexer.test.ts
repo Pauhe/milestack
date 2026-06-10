@@ -1134,3 +1134,46 @@ function padAddress(value: string): `0x${string}` {
 function padUint(value: bigint): `0x${string}` {
   return `0x${value.toString(16).padStart(64, "0")}`;
 }
+
+test("syncIndexer clamps a maliciously large milestoneCount on EscrowCreated", async () => {
+  resetDb();
+
+  const client = createMockClient();
+  const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
+
+  client.seed(factoryAddress, [
+    createLog(
+      escrowFactoryAbi,
+      "EscrowCreated",
+      {
+        escrow: ESCROW_ADDRESS,
+        buyer: BUYER,
+        seller: SELLER,
+        arbiter: ARBITER,
+        token: TOKEN,
+        milestoneCount: 1_000_000n,
+        metadataHash: METADATA_HASH,
+      },
+      80n,
+      makeTxHash(9001),
+      0
+    ),
+  ]);
+
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({ metadataUrl, verified: true, payload: METADATA_JSON, error: null }));
+
+  try {
+    await syncIndexer();
+
+    const escrow = getEscrow(31337, ESCROW_ADDRESS);
+    assert.ok(escrow, "escrow should still be indexed");
+
+    // Placeholder milestones are clamped to the cap (256): id 0 exists, id 256+ does not.
+    assert.ok(getMilestone(31337, ESCROW_ADDRESS, 0), "milestone 0 should exist");
+    assert.equal(getMilestone(31337, ESCROW_ADDRESS, 256), undefined, "milestones beyond the cap must not be created");
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});

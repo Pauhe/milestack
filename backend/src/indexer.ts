@@ -507,10 +507,17 @@ function persistSuccessfulOutcome(latestBlock: bigint, degradedError: string | n
   recomputeUserRoleStats(flooredBlock.toString());
 }
 
+// Upper bound on milestones materialized per escrow. The factory does not cap
+// milestone count on chain, so a buggy/crafted EscrowCreated event could carry a
+// huge value; clamp the placeholder-creation loop so it cannot exhaust indexer
+// memory. Real per-milestone state still arrives from escrow logs regardless.
+const MAX_MILESTONES_PER_ESCROW = 256;
+
 function applyEscrowCreatedEvent(rebuildEscrows: Map<string, RebuildEscrow>, event: ParsedEventEnvelope) {
   const address = asString(event.payload.escrow, "EscrowCreated.escrow").toLowerCase();
   const mapKey = `${activePublicClient.chain.id}:${address}`;
-  const milestoneCount = Number(asBigInt(event.payload.milestoneCount, "EscrowCreated.milestoneCount"));
+  const rawMilestoneCount = Number(asBigInt(event.payload.milestoneCount, "EscrowCreated.milestoneCount"));
+  const milestoneCount = Math.min(Math.max(rawMilestoneCount, 0), MAX_MILESTONES_PER_ESCROW);
 
   const escrow: RebuildEscrow = {
     address,

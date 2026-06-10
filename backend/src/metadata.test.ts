@@ -164,10 +164,7 @@ test("loadAndVerifyMetadata degrades when remote JSON payload is not an object",
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = (async () =>
-    ({
-      ok: true,
-      json: async () => ["nope"],
-    }) as Response) as typeof fetch;
+    new Response(JSON.stringify(["nope"]), { status: 200 })) as typeof fetch;
 
   try {
     const result = await loadAndVerifyMetadata("https://example.com/not-object.json", "0xdeadbeef");
@@ -227,5 +224,40 @@ test("loadAndVerifyMetadata degrades when local metadata payload is not an objec
   } finally {
     process.chdir(cwd);
     await rm(scratchRoot, { recursive: true, force: true });
+  }
+});
+
+test("loadAndVerifyMetadata rejects oversized remote payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  const oversized = "x".repeat(1_000_001);
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ padding: oversized }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    })) as typeof fetch;
+
+  try {
+    const result = await loadAndVerifyMetadata("https://example.com/meta.json", "0xabc");
+    assert.equal(result.verified, false);
+    assert.match(String(result.error), /maximum size/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("loadAndVerifyMetadata rejects oversized declared content-length", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "content-length": String(5_000_000) },
+    })) as typeof fetch;
+
+  try {
+    const result = await loadAndVerifyMetadata("https://example.com/meta.json", "0xabc");
+    assert.equal(result.verified, false);
+    assert.match(String(result.error), /maximum size/);
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });

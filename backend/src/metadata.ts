@@ -3,6 +3,9 @@ import path from "node:path";
 
 import { keccak256, stringToHex } from "viem";
 
+export const MAX_METADATA_BYTES = 1_000_000;
+export const METADATA_FETCH_TIMEOUT_MS = 10_000;
+
 export type VerifiedMetadata = {
   metadataUrl: string;
   verified: boolean;
@@ -184,12 +187,29 @@ async function loadMetadataPayload(metadataUrl: string): Promise<Record<string, 
     return parsed;
   }
 
-  const response = await fetch(metadataUrl, { cache: "no-store" });
+  // Remote metadata is fetched during a sync, so it must be bounded in both time
+  // and size: a slow-loris or multi-GB response would otherwise stall or OOM the
+  // indexer. Remote URLs should additionally be host-allowlisted before enabling
+  // them in production (SSRF) — today the manifest uses the local-path branch above.
+  const response = await fetch(metadataUrl, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(METADATA_FETCH_TIMEOUT_MS),
+  });
   if (!response.ok) {
     throw new Error(`Metadata request failed with status ${response.status}.`);
   }
 
-  const parsed = (await response.json()) as unknown;
+  const declaredLength = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_METADATA_BYTES) {
+    throw new Error("Metadata payload exceeds maximum size.");
+  }
+
+  const body = await response.text();
+  if (body.length > MAX_METADATA_BYTES) {
+    throw new Error("Metadata payload exceeds maximum size.");
+  }
+
+  const parsed = JSON.parse(body) as unknown;
   if (!isRecord(parsed)) {
     throw new Error("Metadata payload must be a JSON object.");
   }

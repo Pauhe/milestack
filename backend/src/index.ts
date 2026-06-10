@@ -185,6 +185,15 @@ function readDeploymentEnv() {
   return process.env.DEPLOYMENT_ENV ?? "local";
 }
 
+function extractBearerToken(request: express.Request): string | null {
+  const header = request.header("authorization");
+  if (header?.startsWith("Bearer ")) {
+    return header.slice("Bearer ".length).trim();
+  }
+  const direct = request.header("x-sync-token");
+  return direct ? direct.trim() : null;
+}
+
 function safeReadSyncHealth(): { health: SyncHealthState | null; error: string | null } {
   try {
     return { health: getSyncHealthState(), error: null };
@@ -557,7 +566,16 @@ export function createApp() {
     });
   });
 
-  app.post("/sync", async (_request, response) => {
+  app.post("/sync", async (request, response) => {
+    // POST /sync forces a full re-index. When SYNC_AUTH_TOKEN is configured it is
+    // required, so a public deployment cannot be driven into RPC-amplification DoS
+    // by anonymous callers. Unset (local/dev) leaves it open for convenience.
+    const requiredToken = process.env.SYNC_AUTH_TOKEN;
+    if (requiredToken && extractBearerToken(request) !== requiredToken) {
+      response.status(401).json({ error: "unauthorized" });
+      return;
+    }
+
     try {
       await runSyncOnce();
       response.json({
