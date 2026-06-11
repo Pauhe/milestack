@@ -77,12 +77,27 @@ phase_end() {
   fi
 }
 
+# Persistent owner-facing staging services (systemd user units) must be out of
+# the way while the gate owns :3200/:4200; the cleanup trap brings them back.
+# Only the top-level gate suspends/resumes (s03 chains s02 — the env guard
+# stops the child from resuming services mid-run).
+SERVICES_HELPER="${ROOT_DIR}/scripts/staging-services.sh"
+GATE_OWNS_SERVICES=0
+if [[ -z "${MILESTACK_GATE_SERVICES_SUSPENDED:-}" && -x "${SERVICES_HELPER}" ]]; then
+  "${SERVICES_HELPER}" gate-suspend || true
+  GATE_OWNS_SERVICES=1
+  export MILESTACK_GATE_SERVICES_SUSPENDED=1
+fi
+
 cleanup() {
   if [[ -n "${MANAGED_BACKEND_PID:-}" ]]; then
     kill "${MANAGED_BACKEND_PID}" >/dev/null 2>&1 || true
     pkill -P "${MANAGED_BACKEND_PID}" >/dev/null 2>&1 || true
   fi
   pkill -f "tsx src/index.ts" >/dev/null 2>&1 || true
+  if [[ "${GATE_OWNS_SERVICES:-0}" == "1" ]]; then
+    "${SERVICES_HELPER}" gate-resume || true
+  fi
 }
 
 trap cleanup EXIT INT TERM

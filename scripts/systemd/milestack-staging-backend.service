@@ -1,0 +1,21 @@
+# Owner-facing persistent staging backend (Base Sepolia indexer + API, :4200).
+# Install/manage via scripts/staging-services.sh. Restart=on-failure keeps it
+# crash-resilient while still honoring explicit `systemctl --user stop`
+# (gate runs suspend it via staging-services.sh gate-suspend).
+[Unit]
+Description=Milestack staging backend (Base Sepolia, Postgres index)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/henning/repos/milestack/backend
+Environment=PORT=4200
+Environment=DEPLOYMENT_ENV=staging-base-sepolia
+# Local verification Postgres (docker-compose.indexer-db.yml); the password is
+# the documented local-dev value, not a secret.
+Environment=DATABASE_URL=postgres://milestack:milestack-dev@127.0.0.1:5433/milestack
+ExecStart=/home/henning/repos/milestack/scripts/with-staging-env.sh /usr/bin/npm run dev
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

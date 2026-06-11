@@ -1,0 +1,16 @@
+# Owner-facing persistent staging web (next start, :3200).
+# Serves the staging production build (scripts/staging-web.sh serve builds if
+# .next is missing). Suspended/resumed around gate runs by
+# scripts/staging-services.sh.
+[Unit]
+Description=Milestack staging web (next start :3200)
+After=milestack-staging-backend.service
+
+[Service]
+WorkingDirectory=/home/henning/repos/milestack
+ExecStart=/home/henning/repos/milestack/scripts/with-staging-env.sh /home/henning/repos/milestack/scripts/staging-web.sh serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
