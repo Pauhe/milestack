@@ -25,3 +25,20 @@ system (prank consumed by a staticcall in argument position) — fixed and
 invariants redefined for pull semantics. Open: SR-03/04/08/09/14/15 owner
 decisions, shared-Timescale provisioning, staging redeploy for the new
 contract surface, and a web withdraw/claim UX (new product flow).
+
+# 2026-06-11 work order 2: SR-03 (all three) + SR-09 scoping
+- [ ] contracts: scoped dispute freeze (park disputed milestone, advance index,
+      one active dispute at a time, completion = all terminal && no dispute),
+      mutual-consent settlement (propose/accept, principals only), timeout
+      fallback (per-deal enum refund|release|split + per-deal timeout, default
+      60d, contract floor 300s, either party invokes; factory default
+      refund-to-buyer; createEscrow unchanged + new overload with dispute cfg),
+      SR-09 per-milestone delegation scopeMask (uint256, max=deal-wide).
+      disputedAt = scalar (NOT in Milestone struct). All paths emit
+      DisputeResolved + marker events.
+- [ ] backend: track new events; seed script: +consent journey, +dispute-timeout
+      journey (short-timeout deal via overload); gate journey-artifact check
+      gains the two new journeys.
+- [ ] web: consent propose/accept + timeout-resolve on dispute UI.
+- [ ] me: verify, commits, ETH/USDC balance check (5 creates — possible ETH
+      shortfall = REPORT BLOCKER, don't push), redeploy, reseed, gates x2, docs.
