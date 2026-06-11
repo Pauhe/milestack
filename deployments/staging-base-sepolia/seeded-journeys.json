@@ -1,8 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
   "environment": "staging-base-sepolia",
-  "generatedAt": "2026-06-11T05:29:20.432Z",
-  "baseTimestamp": "2026-06-11T05:29:20.432Z",
+  "generatedAt": "2026-06-11T08:22:58.407Z",
+  "baseTimestamp": "2026-06-11T08:22:58.407Z",
   "defaults": {
     "reviewWindowSeconds": 432000,
     "metadataVisibility": "public"
@@ -16,7 +16,7 @@
   },
   "journeys": {
     "happyPath": {
-      "escrowAddress": "0x9140f04b70cAc818e4772b1B4Fa92fca3DaCa6d7",
+      "escrowAddress": "0xA853c6A01B112d7B060e7681D218B6E621B04f7D",
       "dealId": "staging-happy-001",
       "milestoneId": 0,
       "events": [
@@ -28,7 +28,7 @@
       ]
     },
     "timeoutPath": {
-      "escrowAddress": "0x0D77b1B0fc7430a860dec430363E0755a2F20362",
+      "escrowAddress": "0x93AFa62B82690c9E89821e6cC4B9c86166816e90",
       "dealId": "staging-timeout-001",
       "milestoneId": 0,
       "events": [
@@ -39,7 +39,7 @@
       ]
     },
     "disputePath": {
-      "escrowAddress": "0xAd88f6Fb3EA686000A12C108C84F0C1d8820258F",
+      "escrowAddress": "0x937C94B79dA87dBB7025adA0a35C8326C3461f88",
       "dealId": "staging-dispute-001",
       "milestoneId": 0,
       "events": [
@@ -47,6 +47,33 @@
         "MilestoneFunded",
         "MilestoneSubmitted",
         "MilestoneDisputed",
+        "DisputeResolved"
+      ]
+    },
+    "consentPath": {
+      "escrowAddress": "0x4B91baD7051Ad28676A12E52ea56E12B3555a33d",
+      "dealId": "staging-consent-001",
+      "milestoneId": 0,
+      "events": [
+        "EscrowCreated",
+        "MilestoneFunded",
+        "MilestoneSubmitted",
+        "MilestoneDisputed",
+        "DisputeSettlementProposed",
+        "DisputeConsentSettled",
+        "DisputeResolved"
+      ]
+    },
+    "disputeTimeoutPath": {
+      "escrowAddress": "0x153f38c0FE88274ed7e62369172aB2E6FDAD65E9",
+      "dealId": "staging-dispute-timeout-001",
+      "milestoneId": 0,
+      "events": [
+        "EscrowCreated",
+        "MilestoneFunded",
+        "MilestoneSubmitted",
+        "MilestoneDisputed",
+        "DisputeTimeoutResolved",
         "DisputeResolved"
       ]
     }

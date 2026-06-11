@@ -185,3 +185,31 @@ testnet (seller x3 escrows, buyer x1 dispute refund).
 2. **SR-09 residual** — per-milestone delegation scoping.
 3. **Shared-Timescale provisioning** (operator step; local container until then).
 4. **Mainnet** — hard-gated on the owner.
+
+---
+
+## 2026-06-11 (later) — SR-03/SR-09 redeploy: every finding closed
+
+Owner funded the deployer and approved the second staging redeploy.
+
+- **Factory:** `0xaaf0abcb19d07d6f18bd2ad413e8903baaf432df` (block 42698897,
+  commit `c83ceb2`) — includes the SR-03 dispute redesign (scoped freeze,
+  mutual consent, per-deal timeout fallback) and SR-09 per-milestone
+  delegation scoping on top of all earlier fixes.
+- **Five journeys seeded and verified**, including the two new dispute paths:
+  *consent* (seller proposed 50/50, buyer accepted; seller withdrew 0.495
+  net-of-fee, buyer 0.5) and *dispute-timeout* (RefundBuyer fallback at the
+  300s floor; buyer withdrew the full 1.0). Seven pull-payment withdrawals
+  cleared on-chain.
+- **Full staging gate: PASS on Postgres and PASS on SQLite** (recovery,
+  thresholds, five-journey artifact, web config, 3/3 browser specs).
+- **Known reliability issue (open):** the first gate run after a cold
+  backend/web cycle intermittently fails one browser spec (`rehearsal-timeout`,
+  freshness banner not rendered); warm reruns pass deterministically. The SSR
+  fetch retry shipped earlier removed one cause (dead keep-alive sockets after
+  backend restart); at least one further first-run cause remains uncaptured —
+  the passing rerun wipes the playwright error context. TODO: preserve
+  playwright output per-run and root-cause.
+- SECURITY-REVIEW.md: all 15 findings now Fixed/closed; remaining pre-mainnet
+  items are operational (shared-Timescale provisioning, optional external
+  audit of the dispute changes, owner-gated mainnet decision).

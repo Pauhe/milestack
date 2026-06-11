@@ -6,14 +6,14 @@
     "name": "base-sepolia"
   },
   "deployedAt": {
-    "blockNumber": 42679352,
-    "timestamp": "2026-06-11T05:15:32.273Z",
-    "txHash": "0x513cf442924d40a8b1d96a3166f47f8ba2997fa4ab6237cb953eff3fb204d6c2"
+    "blockNumber": 42698897,
+    "timestamp": "2026-06-11T08:21:22.406Z",
+    "txHash": "0x61830be750e0c792ffc0d6b23f983fa49bf29e33654099b098c312b3ccaa6601"
   },
   "contracts": {
     "escrowFactory": {
-      "address": "0x0a630c65927382f47ad7ba5c1b8badf69a9566d1",
-      "deploymentTxHash": "0x513cf442924d40a8b1d96a3166f47f8ba2997fa4ab6237cb953eff3fb204d6c2",
+      "address": "0xaaf0abcb19d07d6f18bd2ad413e8903baaf432df",
+      "deploymentTxHash": "0x61830be750e0c792ffc0d6b23f983fa49bf29e33654099b098c312b3ccaa6601",
       "verified": false
     }
   },
@@ -26,7 +26,7 @@
     "metadataVisibility": "public"
   },
   "artifacts": {
-    "commitSha": "1b43fb5e586cca14e08908f309868111a0a1cada",
+    "commitSha": "c83ceb28823919984730c06d049ac8a0e8664b0b",
     "contractBuildId": "84532"
   },
   "frontend": {
