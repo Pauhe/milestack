@@ -132,7 +132,9 @@ const erc20Abi = parseAbi([
 ]);
 
 const helperMilestoneAbi = parseAbi([
-  "function getMilestone(uint256 milestoneId) view returns (uint256 amount, uint8 status, uint32 reviewWindowSeconds, uint64 submittedAt, uint64 reviewDeadline, bytes32 evidenceHash, bytes32 disputeHash, uint256 buyerAward, uint256 sellerAward)",
+  // Must mirror the Milestone struct layout exactly — SR-01 added fundedAt.
+  "function getMilestone(uint256 milestoneId) view returns (uint256 amount, uint8 status, uint32 reviewWindowSeconds, uint64 fundedAt, uint64 submittedAt, uint64 reviewDeadline, bytes32 evidenceHash, bytes32 disputeHash, uint256 buyerAward, uint256 sellerAward)",
+  "function pendingWithdrawals(address recipient) view returns (uint256)",
 ]);
 
 const publicClient = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) });
@@ -438,23 +440,66 @@ async function verifyJourney(label: string, journey: SeedJourney, expectedMilest
   return { claimAttribution, activeDisputeState: (activeDispute.state as string | undefined) ?? null };
 }
 
-async function executeJourneys(seed: SeedPayload) {
-  // Happy path: submit -> approve.
-  const happyEscrow = seed.journeys.happyPath.escrowAddress as `0x${string}`;
-  const happySubmitTx = await sendTx(
-    sellerPrivateKey,
-    happyEscrow,
-    encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "submitMilestone", args: [0n, eventHashLabel("staging-happy-evidence")] }),
-    500_000n
-  );
-  await triggerSyncWithRetry();
+// Resume support: when a prior seeding run settled a journey on-chain but
+// aborted before writing the artifact, recover the real tx hash of an already
+// emitted event instead of re-sending (which would revert).
+async function requireEventTxHash(escrow: `0x${string}`, eventName: string): Promise<`0x${string}`> {
+  const manifest = readJson<Manifest & { deployedAt?: { blockNumber?: number } }>(manifestPath);
+  const fromBlock = BigInt(manifest.deployedAt?.blockNumber ?? 0);
+  const logs = await publicClient.getLogs({ address: escrow, fromBlock });
+  for (const log of logs) {
+    try {
+      const decoded = decodeEventLog({
+        abi: milestoneEscrowAbi,
+        data: log.data,
+        topics: log.topics as [`0x${string}`, ...`0x${string}`[]],
+      });
+      if (decoded.eventName === eventName && log.transactionHash) {
+        return log.transactionHash;
+      }
+    } catch {
+      // Non-escrow or unknown event in the range; skip.
+    }
+  }
+  throw new Error(`resume: no ${eventName} event found on ${escrow}`);
+}
 
-  const happyApproveTx = await sendTx(
-    buyerPrivateKey,
-    happyEscrow,
-    encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "approveMilestone", args: [0n] }),
-    500_000n
-  );
+async function milestoneStatus(escrow: `0x${string}`): Promise<number> {
+  const milestone = await publicClient.readContract({
+    address: escrow,
+    abi: helperMilestoneAbi,
+    functionName: "getMilestone",
+    args: [0n],
+  });
+  return Number(milestone[1]);
+}
+
+async function executeJourneys(seed: SeedPayload) {
+  // Happy path: submit -> approve (skipped when a prior aborted run already
+  // settled it; the artifact then carries the recovered on-chain tx hashes).
+  const happyEscrow = seed.journeys.happyPath.escrowAddress as `0x${string}`;
+  let happySubmitTx: `0x${string}`;
+  let happyApproveTx: `0x${string}`;
+  if ((await milestoneStatus(happyEscrow)) === 7) {
+    console.log(`[seed-staging] happy already settled on-chain; resuming with recovered tx evidence`);
+    happySubmitTx = await requireEventTxHash(happyEscrow, "MilestoneSubmitted");
+    happyApproveTx = await requireEventTxHash(happyEscrow, "MilestoneApproved");
+  } else {
+    happySubmitTx = await sendTx(
+      sellerPrivateKey,
+      happyEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "submitMilestone", args: [0n, eventHashLabel("staging-happy-evidence")] }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    happyApproveTx = await sendTx(
+      buyerPrivateKey,
+      happyEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "approveMilestone", args: [0n] }),
+      500_000n
+    );
+  }
   await triggerSyncWithRetry();
 
   const happy = await verifyJourney("happy", seed.journeys.happyPath, 7);
@@ -476,7 +521,7 @@ async function executeJourneys(seed: SeedPayload) {
     functionName: "getMilestone",
     args: [0n],
   });
-  const reviewDeadline = timeoutMilestone[4] as bigint;
+  const reviewDeadline = timeoutMilestone[5] as bigint;
   console.log(`[seed-staging] timeout reviewDeadline=${reviewDeadline} waiting for expiry on-chain`);
 
   const waitDeadlineMs = Date.now() + (Number(reviewDeadline - BigInt(Math.floor(Date.now() / 1000))) + timeoutWaitMarginSeconds + 120) * 1000;
@@ -541,6 +586,51 @@ async function executeJourneys(seed: SeedPayload) {
 
   const dispute = await verifyJourney("dispute", seed.journeys.disputePath, sellerAward > 0n ? 7 : 8);
   assertCondition(dispute.activeDisputeState === "none", "dispute: activeDispute.state should be none after resolution");
+
+  // SR-02 pull payments: settlements only credit pendingWithdrawals on each
+  // escrow; prove the end-to-end claim flow by withdrawing every non-zero
+  // credit for the actors we control. The fee recipient's credits stay pending
+  // (its key is not a staging actor) — unclaimed credits are a valid state.
+  for (const journey of [seed.journeys.happyPath, seed.journeys.timeoutPath, seed.journeys.disputePath]) {
+    const escrow = journey.escrowAddress as `0x${string}`;
+    for (const [label, key] of [
+      ["seller", sellerPrivateKey],
+      ["buyer", buyerPrivateKey],
+    ] as const) {
+      const recipient = privateKeyToAccount(key).address;
+      const credit = (await publicClient.readContract({
+        address: escrow,
+        abi: helperMilestoneAbi,
+        functionName: "pendingWithdrawals",
+        args: [recipient],
+      })) as bigint;
+      if (credit === 0n) {
+        continue;
+      }
+
+      await sendTx(key, escrow, encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "withdraw", args: [] }), 300_000n);
+
+      // The receipt proves the withdraw landed, but reads can be served by a
+      // lagging node behind the load-balanced RPC — poll instead of one-shot.
+      let remaining = credit;
+      const readDeadlineMs = Date.now() + 60_000;
+      for (;;) {
+        remaining = (await publicClient.readContract({
+          address: escrow,
+          abi: helperMilestoneAbi,
+          functionName: "pendingWithdrawals",
+          args: [recipient],
+        })) as bigint;
+        if (remaining === 0n || Date.now() >= readDeadlineMs) {
+          break;
+        }
+        await sleep(3_000);
+      }
+      assertCondition(remaining === 0n, `${label} withdraw on ${escrow} should clear the pending credit`);
+      console.log(`[seed-staging] withdraw actor=${label} escrow=${escrow} amount=${credit}`);
+    }
+  }
+  await triggerSyncWithRetry();
 
   return {
     happyPath: {

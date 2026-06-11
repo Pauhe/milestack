@@ -130,3 +130,58 @@ container (or SQLite).
   index advance; `DealCompleted` in the same tx completes the deal),
   `PayoutCredited` and `Withdrawn` (timeline-only; the web reads
   `pendingWithdrawals` on chain). Unknown/untracked events remain ignored.
+
+---
+
+## 2026-06-11 — staging redeploy + remaining findings closed
+
+Owner approved testnet redeploy; mainnet remains gated.
+
+### New staging factory (Base Sepolia)
+`0x0a630c65927382f47ad7ba5c1b8badf69a9566d1`, deploy block 42679352, built from
+source including ALL contract fixes (SR-01/02/04/05/06/07/08/09). Config
+verified on-chain: canonical USDC, 100 bps fee, 30-day submission timeout.
+Journeys re-seeded (happy/timeout/dispute, all verified through backend truth
+surfaces) and — new — every pull-payment credit was withdrawn on-chain by its
+recipient as part of seeding, proving the SR-02 claim flow end-to-end on
+testnet (seller x3 escrows, buyer x1 dispute refund).
+
+### Findings closed this pass
+- **SR-04**: escrow constructor re-validates all factory invariants
+  (direct-deploy bypass closed).
+- **SR-08**: `MIN_MILESTONE_AMOUNT = 10_000` ($0.01) in factory + constructor.
+- **SR-09**: `revokeDelegation()` + `DelegationRevoked` event (per-milestone
+  scoping remains an owner option).
+- **SR-14**: rate limit (`RATE_LIMIT_MAX`/`RATE_LIMIT_WINDOW_MS`/
+  `RATE_LIMIT_DISABLED`), `CORS_ORIGINS` policy, 100kb body cap, paginated
+  `/discover` + `/timeline` (additive `page{}` field).
+- **SR-15**: canonical (sorted-key) JSON hashing in lockstep across backend
+  verifier, web producer, and the seed script.
+- **SR-02 UX**: `payout-claim-panel` on the deal route (read
+  `pendingWithdrawals`, submit `withdraw()`, full state coverage); indexer
+  tracks `PayoutCredited`/`Withdrawn`/`MilestoneReclaimed` (reclaim projects a
+  full refund).
+
+### Operational fixes found by the redeploy itself
+- Indexer chunked `eth_getLogs` address lists (`GETLOGS_ADDRESS_CHUNK_SIZE`,
+  default 5) — public RPCs reject large address arrays, so indexing previously
+  broke once enough escrows accumulated.
+- Seed script: `getMilestone` ABI fragment updated for the SR-01 `fundedAt`
+  struct field (the stale layout silently mis-decoded `reviewDeadline`);
+  read-after-write polling for lagging load-balanced RPC nodes; resume support
+  recovers tx evidence from chain when a prior run aborted mid-journey.
+- `deploy-factory-and-write-manifest.sh`: Node 22 stdin-args invocation fix.
+- Web SSR `fetchBackendJson` retries once on network-level failure (backend
+  restarts no longer surface as "Read failure" on first render).
+- Gate scripts default `RATE_LIMIT_DISABLED=1` for their gate-local backends.
+
+### Gate results (new factory)
+- Postgres driver: **PASS** (recovery, thresholds, journeys, 3/3 browser specs).
+- SQLite driver: **PASS**.
+
+### Still open for the owner
+1. **SR-03** — arbiter-timeout fallback: deliberately not auto-fixed (changes
+   dispute game theory; product decision).
+2. **SR-09 residual** — per-milestone delegation scoping.
+3. **Shared-Timescale provisioning** (operator step; local container until then).
+4. **Mainnet** — hard-gated on the owner.

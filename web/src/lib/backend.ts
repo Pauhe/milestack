@@ -374,16 +374,35 @@ function normalizeLagText(lagBlocks: string | null) {
 }
 
 export async function fetchBackendJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${getBackendBaseUrl()}${path}`, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(8_000),
-  });
+  // One retry on network-level failure only (TypeError: fetch failed), never on
+  // HTTP errors: a backend restart kills the SSR fetch pool's keep-alive
+  // sockets, and the first request after a restart can fail on a dead socket
+  // even though the backend is back up.
+  let lastNetworkError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let response: Response;
+    try {
+      response = await fetch(`${getBackendBaseUrl()}${path}`, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch (error) {
+      lastNetworkError = error;
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      continue;
+    }
 
-  if (!response.ok) {
-    throw new Error(`Backend request failed with status ${response.status}.`);
+    if (!response.ok) {
+      throw new Error(`Backend request failed with status ${response.status}.`);
+    }
+
+    return (await response.json()) as T;
   }
 
-  return (await response.json()) as T;
+  throw lastNetworkError;
 }
 
 export function getBackendUnavailableAssessment(error: unknown): BackendFreshnessAssessment {

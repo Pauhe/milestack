@@ -12,9 +12,10 @@ Adversarial pre-mainnet review of the milestack non-custodial milestone escrow
   access control, state machine/griefing, USDC specifics, reentrancy/arithmetic,
   backend), each finding then re-verified by hand against the code and the
   product spec before inclusion here.
-- **Out of scope / hard gate honored:** no mainnet action, no redeploy. The
-  on-chain Base Sepolia factory is unchanged; contract fixes here are source-only
-  and apply at the next (owner-approved) deploy.
+- **Out of scope / hard gate honored:** no mainnet action. (2026-06-11 update:
+  the owner approved a staging redeploy — the Base Sepolia factory now runs all
+  contract fixes at `0x0a630c65927382f47ad7ba5c1b8badf69a9566d1`; mainnet remains
+  gated on the owner.)
 
 ## Non-custodial verdict
 
@@ -39,18 +40,18 @@ timeout fallback.
 | SR-01 | High | Funded-but-unsubmitted milestone has no buyer refund/timeout | **Fixed** (reclaim after timeout) |
 | SR-02 | High | USDC blacklist/pause bricks atomic multi-recipient payouts | **Fixed** (pull payments) |
 | SR-03 | Med | Unresponsive arbiter freezes dispute + whole escrow | Owner decision (spec-acknowledged) |
-| SR-04 | Med | Escrow constructor not factory-restricted (validation bypass) | Owner decision (mitigated by backend) |
+| SR-04 | Med | Escrow constructor not factory-restricted (validation bypass) | **Fixed** (constructor re-validation) |
 | SR-05 | Low | CEI: accounting written after transfers in `_payoutMilestone` | **Fixed** |
 | SR-06 | Info | No reentrancy guard (safe only via non-callback-token assumption) | **Fixed** |
 | SR-07 | Med | Either party can unilaterally cancel remaining unfunded milestones | **Fixed** (buyer-only) |
-| SR-08 | Low | Fee rounds to zero for sub-threshold milestones (fee evasion) | Owner decision |
-| SR-09 | Low | Delegations are deal-wide and irrevocable | Owner decision |
+| SR-08 | Low | Fee rounds to zero for sub-threshold milestones (fee evasion) | **Fixed** (min milestone amount) |
+| SR-09 | Low | Delegations are deal-wide and irrevocable | **Fixed** (revocation; per-milestone scope open) |
 | SR-10 | Info | Dead/transient milestone states can mislead indexers | Note |
 | SR-11 | Med | POST /sync unauthenticated → RPC-amplification DoS | **Fixed** |
 | SR-12 | Med | Metadata fetch had no timeout/size cap (latent SSRF/DoS) | **Fixed** (+ SSRF allowlist for owner) |
 | SR-13 | Low | Unbounded `milestoneCount` loop in indexer | **Fixed** |
-| SR-14 | Low | No rate-limit / CORS / pagination on read API routes | Owner decision |
-| SR-15 | Low | Metadata hash is not canonical (false-degrade only) | Note / document |
+| SR-14 | Low | No rate-limit / CORS / pagination on read API routes | **Fixed** |
+| SR-15 | Low | Metadata hash is not canonical (false-degrade only) | **Fixed** (canonical JSON, both sides) |
 | SR-16 | Info | Sync cursor guards sound; lying-RPC blast radius bounded | Positive |
 | SR-17 | Info | Secrets handling and SQL parameterization clean | Positive |
 
@@ -329,12 +330,10 @@ production transactions and is testnet-only.
 
 ## What needs owner decision before mainnet
 
-Ranked (SR-01 and SR-02 have since been fixed in source — see their entries;
-they apply at the next owner-approved deploy):
+Ranked (SR-01/02/04/05/06/07/08/09/11/12/13/14/15 are fixed in source and
+deployed to the staging factory):
 1. **SR-03** (Med) — arbiter-resolution timeout fallback (spec-acknowledged).
-2. **SR-04** (Med) — constructor re-validation / documented factory provenance.
-3. **SR-08 / SR-09 / SR-14 / SR-15** (Low) — min milestone amount, delegation
-   revocation, read-route rate-limit/CORS/pagination, canonical metadata hashing.
-
-These are design-level and were deliberately **not** guessed. (SR-07,
-cancellation policy, was resolved as buyer-only and is fixed in source.)
+   Deliberately NOT auto-fixed: a default outcome after arbiter inaction
+   changes the dispute game theory (who is favored by stalling) — a product
+   decision, not a code decision.
+2. **SR-09 residual** — per-milestone delegation scoping (revocation is fixed).

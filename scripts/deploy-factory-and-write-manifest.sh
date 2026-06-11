@@ -33,7 +33,10 @@ if [[ ! -f "${LATEST_RUN_JSON}" ]]; then
   exit 1
 fi
 
-node --input-type=module <<'EOF' "$ROOT_DIR" "$LATEST_RUN_JSON" "$ENVIRONMENT" "$CHAIN_ID" "$CHAIN_NAME" "$DEFAULT_REVIEW_WINDOW_SECONDS" "$METADATA_VISIBILITY" "$USDC_ADDRESS" "$FEE_RECIPIENT" "$PROTOCOL_FEE_BPS"
+# The explicit "-" tells node to execute stdin while treating the remaining
+# words as process.argv entries (Node 22 otherwise resolves the first word as
+# the entry module and crashes with MODULE_NOT_FOUND).
+node --input-type=module - <<'EOF' "$ROOT_DIR" "$LATEST_RUN_JSON" "$ENVIRONMENT" "$CHAIN_ID" "$CHAIN_NAME" "$DEFAULT_REVIEW_WINDOW_SECONDS" "$METADATA_VISIBILITY" "$USDC_ADDRESS" "$FEE_RECIPIENT" "$PROTOCOL_FEE_BPS"
 import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";

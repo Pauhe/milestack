@@ -317,10 +317,21 @@ async function discoverLogs(fromBlockExclusive: bigint) {
   if (knownEscrows.length > 0) {
     const escrowAddressSet = new Set(knownEscrows);
 
-    const escrowLogs = await activePublicClient.getLogs({
-      address: knownEscrows as Address[],
-      fromBlock,
-    });
+    // Public RPC providers cap the eth_getLogs address-array size, so a single
+    // call over every known escrow stops working as deployments accumulate.
+    // Chunk the address list and merge the results (idempotent persistence
+    // makes any overlap harmless).
+    const chunkSize = Math.max(1, Number(process.env.GETLOGS_ADDRESS_CHUNK_SIZE ?? 5));
+    const escrowLogs: Awaited<ReturnType<typeof activePublicClient.getLogs>> = [];
+    for (let i = 0; i < knownEscrows.length; i += chunkSize) {
+      const chunk = knownEscrows.slice(i, i + chunkSize) as Address[];
+      escrowLogs.push(
+        ...(await activePublicClient.getLogs({
+          address: chunk,
+          fromBlock,
+        }))
+      );
+    }
 
     for (const log of escrowLogs) {
       const resolvedEscrowAddress = log.address?.toLowerCase();
