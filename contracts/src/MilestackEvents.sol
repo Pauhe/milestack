@@ -39,6 +39,11 @@ event MilestoneDisputed(uint256 indexed milestoneId, bytes32 disputeHash);
 event DisputeResolved(
     uint256 indexed milestoneId, uint256 buyerAmount, uint256 sellerAmount, uint256 feeAmount
 );
+event DisputeSettlementProposed(
+    uint256 indexed milestoneId, address indexed proposer, uint256 buyerAmount, uint256 sellerAmount
+);
+event DisputeConsentSettled(uint256 indexed milestoneId);
+event DisputeTimeoutResolved(uint256 indexed milestoneId, uint8 fallbackApplied);
 event MilestoneCancelled(uint256 indexed milestoneId);
 event MilestoneReclaimed(uint256 indexed milestoneId, uint256 amount);
 event DealCompleted();

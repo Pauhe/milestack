@@ -37,3 +37,7 @@ error NothingToCancel();
 error InvalidSubmissionTimeout();
 error SubmissionWindowNotExpired();
 error NothingToWithdraw();
+error InvalidDisputeTimeout();
+error DisputeTimeoutNotReached();
+error NoSettlementProposal();
+error CannotAcceptOwnProposal();

@@ -7,7 +7,9 @@ import { MilestoneEscrow } from "src/MilestoneEscrow.sol";
 import {
     DealConfig,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     MAX_PROTOCOL_FEE_BPS,
+    MIN_DISPUTE_TIMEOUT_SECONDS,
     MIN_MILESTONE_AMOUNT,
     MilestoneConfig,
     TopologyParticipant,
@@ -15,6 +17,7 @@ import {
 } from "src/MilestackTypes.sol";
 import {
     ZeroAddress,
+    InvalidDisputeTimeout,
     InvalidPartyConfiguration,
     InvalidMilestoneAmount,
     MilestoneAmountBelowMinimum,
@@ -44,7 +47,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.buyer = address(0);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroSeller() public {
@@ -52,7 +62,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.seller = address(0);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroArbiter() public {
@@ -60,7 +77,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.arbiter = address(0);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroToken() public {
@@ -68,7 +92,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.token = address(0);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroFeeRecipient() public {
@@ -76,7 +107,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.feeRecipient = address(0);
 
         vm.expectRevert(abi.encodeWithSelector(ZeroAddress.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsWhenBuyerEqualsSeller() public {
@@ -84,7 +122,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.seller = BUYER;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsWhenBuyerEqualsArbiter() public {
@@ -92,7 +137,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.arbiter = BUYER;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsWhenSellerEqualsArbiter() public {
@@ -100,7 +152,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.arbiter = SELLER;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForFeeBpsAboveMaximum() public {
@@ -108,7 +167,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.protocolFeeBps = MAX_PROTOCOL_FEE_BPS + 1;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidFeeBps.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForEmptyMetadataHash() public {
@@ -116,7 +182,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         config.metadataHash = bytes32(0);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidMetadataHash.selector));
-        new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroMilestoneAmount() public {
@@ -124,7 +197,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         milestoneConfigs[1].amount = 0;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidMilestoneAmount.selector));
-        new MilestoneEscrow(_config(), milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            _config(),
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForSubMinimumMilestoneAmount() public {
@@ -132,7 +212,14 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         milestoneConfigs[1].amount = MIN_MILESTONE_AMOUNT - 1;
 
         vm.expectRevert(abi.encodeWithSelector(MilestoneAmountBelowMinimum.selector));
-        new MilestoneEscrow(_config(), milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            _config(),
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeployRevertsForZeroReviewWindow() public {
@@ -140,12 +227,25 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         milestoneConfigs[0].reviewWindowSeconds = 0;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidReviewWindow.selector));
-        new MilestoneEscrow(_config(), milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        new MilestoneEscrow(
+            _config(),
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testDirectDeploySucceedsForValidConfig() public {
-        MilestoneEscrow escrow =
-            new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), 30 days);
+        MilestoneEscrow escrow = new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         assertEq(escrow.buyer(), BUYER);
         assertEq(escrow.seller(), SELLER);
@@ -160,10 +260,54 @@ contract MilestoneEscrowConstructorValidationTest is Test {
         milestoneConfigs[0] =
             MilestoneConfig({ amount: MIN_MILESTONE_AMOUNT, reviewWindowSeconds: 5 days });
 
-        MilestoneEscrow escrow =
-            new MilestoneEscrow(_config(), milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        MilestoneEscrow escrow = new MilestoneEscrow(
+            _config(),
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         assertEq(escrow.getMilestone(0).amount, MIN_MILESTONE_AMOUNT);
+    }
+
+    // ----- SR-03: dispute-timeout floor (re-validated at the constructor) -----
+
+    function testDirectDeployRevertsForDisputeTimeoutBelowFloor() public {
+        vm.expectRevert(abi.encodeWithSelector(InvalidDisputeTimeout.selector));
+        new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            MIN_DISPUTE_TIMEOUT_SECONDS - 1,
+            DisputeTimeoutFallback.RefundBuyer
+        );
+
+        vm.expectRevert(abi.encodeWithSelector(InvalidDisputeTimeout.selector));
+        new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            0,
+            DisputeTimeoutFallback.RefundBuyer
+        );
+    }
+
+    function testDirectDeploySucceedsAtExactDisputeTimeoutFloor() public {
+        MilestoneEscrow escrow = new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            MIN_DISPUTE_TIMEOUT_SECONDS,
+            DisputeTimeoutFallback.Split
+        );
+
+        assertEq(escrow.disputeTimeoutSeconds(), MIN_DISPUTE_TIMEOUT_SECONDS);
+        assertEq(uint8(escrow.disputeTimeoutFallback()), uint8(DisputeTimeoutFallback.Split));
     }
 
     function _config() internal view returns (DealConfig memory) {

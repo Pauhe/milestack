@@ -12,6 +12,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -48,35 +49,45 @@ contract MilestoneEscrowInternalHarness is MilestoneEscrow {
         MilestoneConfig[] memory milestoneConfigs,
         WidenedAuthorityConfig memory widenedConfig,
         uint32 submissionTimeoutSeconds_
-    ) MilestoneEscrow(config, milestoneConfigs, widenedConfig, submissionTimeoutSeconds_) { }
+    )
+        MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            widenedConfig,
+            submissionTimeoutSeconds_,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        )
+    { }
 
-    function exposedPayerForAction(address actor, AuthorityAction action)
+    function exposedPayerForAction(address actor, AuthorityAction action, uint256 milestoneId)
         external
         view
         returns (address)
     {
-        return _payerForAction(actor, action);
+        return _payerForAction(actor, action, milestoneId);
     }
 
-    function exposedIsAuthorized(address actor, AuthorityAction action)
+    function exposedIsAuthorized(address actor, AuthorityAction action, uint256 milestoneId)
         external
         view
         returns (bool)
     {
-        return _isAuthorized(actor, action);
+        return _isAuthorized(actor, action, milestoneId);
     }
 
     function exposedIsAuthorizedRaw(address actor, uint8 actionRaw) external view returns (bool) {
-        return _isAuthorized(actor, AuthorityAction(actionRaw));
+        return _isAuthorized(actor, AuthorityAction(actionRaw), 0);
     }
 
     function exposedIsAuthorizedForRole(
         address actor,
         address principal,
         ParticipantRole requiredRole,
-        AuthorityAction action
+        AuthorityAction action,
+        uint256 milestoneId
     ) external view returns (bool) {
-        return _isAuthorizedForRole(actor, principal, requiredRole, action);
+        return _isAuthorizedForRole(actor, principal, requiredRole, action, milestoneId);
     }
 
     function exposedAllowedPermissionsForRole(ParticipantRole role) external pure returns (uint32) {
@@ -128,7 +139,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
         milestoneConfigs[1] = MilestoneConfig({ amount: 2_000e6, reviewWindowSeconds: 3 days });
 
-        deployedEscrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        deployedEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _deploySingleMilestoneEscrow() internal returns (MilestoneEscrow deployedEscrow) {
@@ -145,7 +163,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
 
-        deployedEscrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        deployedEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _deployZeroFeeEscrow() internal returns (MilestoneEscrow deployedEscrow) {
@@ -162,7 +187,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
 
-        deployedEscrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        deployedEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _deployZeroMilestoneEscrow() internal returns (MilestoneEscrow deployedEscrow) {
@@ -178,7 +210,14 @@ contract MilestoneEscrowSubmissionTest is Test {
 
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](0);
 
-        deployedEscrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        deployedEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _baseDealConfig() internal view returns (DealConfig memory config) {
@@ -226,7 +265,8 @@ contract MilestoneEscrowSubmissionTest is Test {
             delegator: BUYER,
             delegate: delegate,
             permissions: uint32(1 << uint8(AuthorityAction.Fund)),
-            active: true
+            active: true,
+            milestoneScopeMask: type(uint256).max
         });
     }
 
@@ -308,14 +348,6 @@ contract MilestoneEscrowSubmissionTest is Test {
         vm.prank(SELLER);
         vm.expectRevert(abi.encodeWithSelector(InvalidMilestoneState.selector));
         escrow.submitMilestone(0, keccak256("replacement-evidence"));
-    }
-
-    function testSubmitRevertsIfActiveDisputeExists() public {
-        vm.store(address(escrow), bytes32(uint256(8)), bytes32(uint256(0)));
-
-        vm.prank(SELLER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
-        escrow.submitMilestone(0, EVIDENCE_HASH);
     }
 
     function testBuyerCanApproveSubmittedMilestoneAndPaySeller() public {
@@ -540,8 +572,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
 
-        MilestoneEscrow failingEscrow =
-            new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        MilestoneEscrow failingEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         failingToken.mint(BUYER, 1_000e6);
         vm.prank(BUYER);
@@ -572,17 +610,6 @@ contract MilestoneEscrowSubmissionTest is Test {
         failingEscrow.withdraw();
 
         assertEq(failingEscrow.pendingWithdrawals(SELLER), 990e6);
-    }
-
-    function testApproveRevertsIfActiveDisputeExists() public {
-        vm.prank(SELLER);
-        escrow.submitMilestone(0, EVIDENCE_HASH);
-
-        vm.store(address(escrow), bytes32(uint256(8)), bytes32(uint256(0)));
-
-        vm.prank(BUYER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
-        escrow.approveMilestone(0);
     }
 
     function testSellerCanClaimAfterReviewWindow() public {
@@ -715,20 +742,6 @@ contract MilestoneEscrowSubmissionTest is Test {
         escrow.claimAfterReviewWindow(0);
     }
 
-    function testClaimRevertsIfActiveDisputeExists() public {
-        vm.prank(SELLER);
-        escrow.submitMilestone(0, EVIDENCE_HASH);
-
-        Milestone memory submittedMilestone = escrow.getMilestone(0);
-        vm.warp(submittedMilestone.reviewDeadline + 1);
-
-        vm.store(address(escrow), bytes32(uint256(8)), bytes32(uint256(0)));
-
-        vm.prank(SELLER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
-        escrow.claimAfterReviewWindow(0);
-    }
-
     // SR-02 pull payments: the claim settles even when the seller's token transfers
     // would fail; only the seller's own withdraw() reverts and the credit survives.
     function testClaimSucceedsWhenPayoutTransferWouldFailAndCreditSurvives() public {
@@ -747,8 +760,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
 
-        MilestoneEscrow failingEscrow =
-            new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        MilestoneEscrow failingEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         failingToken.mint(BUYER, 1_000e6);
         vm.prank(BUYER);
@@ -889,7 +908,10 @@ contract MilestoneEscrowSubmissionTest is Test {
         anotherEscrow.openDispute(0, keccak256("second-dispute"));
     }
 
-    function testOpenDisputeBlocksFundingNextMilestone() public {
+    // SR-03: opening a dispute parks it — the index advances past the disputed
+    // milestone and, mirroring _finalizeMilestone, a pre-funded next milestone
+    // gets its submission clock restarted.
+    function testOpenDisputeParksDisputeAndRestartsNextFundedClock() public {
         MilestoneEscrow anotherEscrow = _deployEscrow();
 
         vm.prank(BUYER);
@@ -901,15 +923,27 @@ contract MilestoneEscrowSubmissionTest is Test {
         vm.prank(SELLER);
         anotherEscrow.submitMilestone(0, EVIDENCE_HASH);
 
+        uint64 fundedAtBefore = anotherEscrow.getMilestone(1).fundedAt;
+        vm.warp(block.timestamp + 2 days);
+
         vm.prank(BUYER);
         anotherEscrow.openDispute(0, DISPUTE_HASH);
 
+        assertEq(anotherEscrow.activeDisputeMilestoneId(), 0);
+        assertEq(anotherEscrow.disputedAt(), uint64(block.timestamp));
+        assertEq(anotherEscrow.currentMilestoneIndex(), 1);
+        assertGt(anotherEscrow.getMilestone(1).fundedAt, fundedAtBefore);
+        assertEq(anotherEscrow.getMilestone(1).fundedAt, uint64(block.timestamp));
+
+        // Re-funding the already-funded next milestone still fails on state —
+        // there is no dispute freeze anymore.
         vm.prank(BUYER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
+        vm.expectRevert(abi.encodeWithSelector(InvalidMilestoneState.selector));
         anotherEscrow.fundMilestone(1);
     }
 
-    function testOpenDisputeBlocksSubmittingNextMilestone() public {
+    // SR-03: submitting the next milestone keeps working during a parked dispute.
+    function testSubmittingNextMilestoneWorksDuringParkedDispute() public {
         MilestoneEscrow anotherEscrow = _deployEscrow();
 
         vm.prank(BUYER);
@@ -925,8 +959,10 @@ contract MilestoneEscrowSubmissionTest is Test {
         anotherEscrow.openDispute(0, DISPUTE_HASH);
 
         vm.prank(SELLER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
         anotherEscrow.submitMilestone(1, EVIDENCE_HASH);
+
+        assertEq(uint256(anotherEscrow.getMilestone(1).status), uint256(MilestoneStatus.Submitted));
+        assertEq(uint256(anotherEscrow.getMilestone(0).status), uint256(MilestoneStatus.Disputed));
     }
 
     function testArbiterCanResolveDisputeWithFullBuyerRefund() public {
@@ -1164,8 +1200,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
 
-        MilestoneEscrow failingEscrow =
-            new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        MilestoneEscrow failingEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         failingToken.mint(BUYER, 1_000e6);
         vm.prank(BUYER);
@@ -1314,16 +1356,29 @@ contract MilestoneEscrowSubmissionTest is Test {
         escrow.cancelUnfundedMilestones();
     }
 
+    // SR-03: a dispute on the LAST milestone stays at the index (nothing to park
+    // behind), so cancel still sees the Disputed milestone and reverts.
     function testCancelUnfundedMilestonesRevertsWhenCurrentMilestoneDisputed() public {
-        vm.prank(SELLER);
-        escrow.submitMilestone(0, EVIDENCE_HASH);
+        MilestoneEscrow singleMilestoneEscrow = _deploySingleMilestoneEscrow();
+
+        token.mint(BUYER, 1_000e6);
+        vm.prank(BUYER);
+        token.approve(address(singleMilestoneEscrow), type(uint256).max);
 
         vm.prank(BUYER);
-        escrow.openDispute(0, DISPUTE_HASH);
+        singleMilestoneEscrow.fundMilestone(0);
+
+        vm.prank(SELLER);
+        singleMilestoneEscrow.submitMilestone(0, EVIDENCE_HASH);
+
+        vm.prank(BUYER);
+        singleMilestoneEscrow.openDispute(0, DISPUTE_HASH);
+
+        assertEq(singleMilestoneEscrow.currentMilestoneIndex(), 0);
 
         vm.prank(BUYER);
         vm.expectRevert(abi.encodeWithSelector(InvalidMilestoneState.selector));
-        escrow.cancelUnfundedMilestones();
+        singleMilestoneEscrow.cancelUnfundedMilestones();
     }
 
     function testCancelUnfundedMilestonesRevertsWhenNothingRemainsToCancel() public {
@@ -1354,7 +1409,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         config.modelVersion = AUTHORITY_MODEL_WIDENED_V1 + 1;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidAuthorityModelVersion.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForDuplicateTopologyParticipant() public {
@@ -1372,7 +1434,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(address(0xD1)));
 
         vm.expectRevert(abi.encodeWithSelector(DuplicateTopologyParticipant.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForInactiveCanonicalBuyer() public {
@@ -1383,7 +1452,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(address(0xD1)));
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForInactiveCanonicalSeller() public {
@@ -1394,7 +1470,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(address(0xD1)));
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForInactiveCanonicalArbiter() public {
@@ -1405,7 +1488,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(address(0xD1)));
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForZeroDelegationAddress() public {
@@ -1416,7 +1506,14 @@ contract MilestoneEscrowSubmissionTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfig(participants, delegations);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForDuplicateDelegationPair() public {
@@ -1438,14 +1535,22 @@ contract MilestoneEscrowSubmissionTest is Test {
             delegator: BUYER,
             delegate: buyerDelegate,
             permissions: uint32(1 << uint8(AuthorityAction.Fund)),
-            active: true
+            active: true,
+            milestoneScopeMask: type(uint256).max
         });
         delegations[1] = delegations[0];
 
         WidenedAuthorityConfig memory config = _widenedConfig(participants, delegations);
 
         vm.expectRevert(abi.encodeWithSelector(DuplicateDelegation.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testWidenedFundDelegateRevertsWhenCanonicalBuyerRoleMismatches() public {
@@ -1466,7 +1571,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(buyerDelegate));
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsWhenDelegationDelegateIsInactive() public {
@@ -1487,7 +1599,14 @@ contract MilestoneEscrowSubmissionTest is Test {
             _widenedConfig(participants, _singleFundDelegation(buyerDelegate));
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_baseDealConfig(), _singleMilestoneConfig(), config, 30 days);
+        new MilestoneEscrow(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            config,
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testMockErc20TransferAndTransferFromHappyPath() public {
@@ -1546,7 +1665,7 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneEscrowInternalHarness harness = _deployInternalHarnessMvp();
         address actor = address(0xDADA);
 
-        assertEq(harness.exposedPayerForAction(actor, AuthorityAction.Resolve), actor);
+        assertEq(harness.exposedPayerForAction(actor, AuthorityAction.Resolve, 0), actor);
     }
 
     function testInternalIsAuthorizedForRoleReturnsFalseWhenActorIsOutsideTopology() public {
@@ -1555,7 +1674,7 @@ contract MilestoneEscrowSubmissionTest is Test {
 
         assertFalse(
             harness.exposedIsAuthorizedForRole(
-                address(0xD2), BUYER, ParticipantRole.Buyer, AuthorityAction.Fund
+                address(0xD2), BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, 0
             )
         );
     }
@@ -1566,7 +1685,7 @@ contract MilestoneEscrowSubmissionTest is Test {
 
         assertFalse(
             harness.exposedIsAuthorizedForRole(
-                buyerDelegate, BUYER, ParticipantRole.Seller, AuthorityAction.Fund
+                buyerDelegate, BUYER, ParticipantRole.Seller, AuthorityAction.Fund, 0
             )
         );
     }
@@ -1577,7 +1696,7 @@ contract MilestoneEscrowSubmissionTest is Test {
         MilestoneEscrowInternalHarness harness = _deployInternalHarnessWidened(address(0xD1));
 
         assertFalse(
-            harness.exposedIsAuthorized(address(0xD2), AuthorityAction.Cancel),
+            harness.exposedIsAuthorized(address(0xD2), AuthorityAction.Cancel, 0),
             "unknown actor should fail both buyer and seller cancel authorization paths"
         );
     }
@@ -1595,6 +1714,52 @@ contract MilestoneEscrowSubmissionTest is Test {
         assertEq(harness.exposedAllowedPermissionsForRole(ParticipantRole.Observer), 0);
     }
 
+    // ----- SR-09: milestone ids beyond bit 255 -----
+
+    function testInternalDealWideScopeCoversMilestoneIdsBeyond255() public {
+        address buyerDelegate = address(0xD1);
+        MilestoneEscrowInternalHarness harness = _deployInternalHarnessWidened(buyerDelegate);
+
+        // type(uint256).max is the deal-wide grant: it covers any milestone id,
+        // including ids a finite bitmask cannot address.
+        assertTrue(
+            harness.exposedIsAuthorizedForRole(
+                buyerDelegate, BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, 256
+            )
+        );
+        assertTrue(
+            harness.exposedIsAuthorizedForRole(
+                buyerDelegate, BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, type(uint256).max
+            )
+        );
+    }
+
+    function testInternalNonMaxScopeNeverAuthorizesMilestoneIdsBeyond255() public {
+        address buyerDelegate = address(0xD1);
+        // Every scope bit set except deal-wide max (max - 1 clears only bit 0).
+        MilestoneEscrowInternalHarness harness =
+            _deployInternalHarnessWidenedScoped(buyerDelegate, type(uint256).max - 1);
+
+        // In-range bits behave as a bitmask...
+        assertTrue(
+            harness.exposedIsAuthorizedForRole(
+                buyerDelegate, BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, 1
+            )
+        );
+        assertFalse(
+            harness.exposedIsAuthorizedForRole(
+                buyerDelegate, BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, 0
+            )
+        );
+        // ...but ids beyond bit 255 fail for any non-max mask: scoping can only
+        // ever narrow, never escalate.
+        assertFalse(
+            harness.exposedIsAuthorizedForRole(
+                buyerDelegate, BUYER, ParticipantRole.Buyer, AuthorityAction.Fund, 256
+            )
+        );
+    }
+
     function _setMilestoneStatus(
         MilestoneEscrow target,
         uint256 milestoneId,
@@ -1608,6 +1773,32 @@ contract MilestoneEscrowSubmissionTest is Test {
     function _deployInternalHarnessMvp() internal returns (MilestoneEscrowInternalHarness harness) {
         harness = new MilestoneEscrowInternalHarness(
             _baseDealConfig(), _singleMilestoneConfig(), _mvpWidenedConfig(), 30 days
+        );
+    }
+
+    function _deployInternalHarnessWidenedScoped(address buyerDelegate, uint256 scopeMask)
+        internal
+        returns (MilestoneEscrowInternalHarness harness)
+    {
+        TopologyParticipant[] memory participants = new TopologyParticipant[](4);
+        participants[0] =
+            TopologyParticipant({ account: BUYER, role: ParticipantRole.Buyer, active: true });
+        participants[1] =
+            TopologyParticipant({ account: SELLER, role: ParticipantRole.Seller, active: true });
+        participants[2] =
+            TopologyParticipant({ account: ARBITER, role: ParticipantRole.Arbiter, active: true });
+        participants[3] = TopologyParticipant({
+            account: buyerDelegate, role: ParticipantRole.Observer, active: true
+        });
+
+        DelegatedAuthority[] memory delegations = _singleFundDelegation(buyerDelegate);
+        delegations[0].milestoneScopeMask = scopeMask;
+
+        harness = new MilestoneEscrowInternalHarness(
+            _baseDealConfig(),
+            _singleMilestoneConfig(),
+            _widenedConfig(participants, delegations),
+            30 days
         );
     }
 

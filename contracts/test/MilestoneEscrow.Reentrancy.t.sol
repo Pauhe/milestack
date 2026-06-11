@@ -9,6 +9,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -50,7 +51,14 @@ contract MilestoneEscrowReentrancyTest is Test {
             protocolFeeBps: 100,
             metadataHash: keccak256("deal")
         });
-        escrow = new MilestoneEscrow(config, _milestones(), _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testReentrantTokenCannotReenterDuringPayout() public {

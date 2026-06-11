@@ -11,7 +11,10 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeSettlementProposal,
+    DisputeTimeoutFallback,
     MAX_PROTOCOL_FEE_BPS,
+    MIN_DISPUTE_TIMEOUT_SECONDS,
     MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
@@ -38,6 +41,10 @@ import {
     InvalidSubmissionTimeout,
     SubmissionWindowNotExpired,
     NothingToWithdraw,
+    InvalidDisputeTimeout,
+    DisputeTimeoutNotReached,
+    NoSettlementProposal,
+    CannotAcceptOwnProposal,
     InvalidAuthorityModelVersion,
     InvalidTopologyParticipant,
     InvalidParticipantRole,
@@ -80,6 +87,17 @@ contract MilestoneEscrow is ReentrancyGuard {
     /// submission from locking the buyer's USDC forever on seller inaction.
     uint32 public immutable submissionTimeoutSeconds;
 
+    /// @dev SR-03: seconds after a dispute opens before either principal may force
+    /// the fallback outcome via resolveDisputeByTimeout.
+    uint32 public immutable disputeTimeoutSeconds;
+
+    /// @dev SR-03 (owner decision, on record): the protocol must not pick a winner
+    /// globally, so the timeout outcome is per-deal configuration. The per-deal
+    /// fallback defaults to refund-to-buyer at the factory, and the long default
+    /// timeout (60 days) makes stall-to-steal unattractive: an arbiter ruling or a
+    /// mutual-consent settlement remains available for the entire window.
+    DisputeTimeoutFallback public immutable disputeTimeoutFallback;
+
     mapping(address => ParticipantRole) public topologyRole;
     mapping(address => bool) public topologyActive;
     mapping(address => mapping(address => uint32)) public delegatedPermissions;
@@ -91,14 +109,36 @@ contract MilestoneEscrow is ReentrancyGuard {
 
     Milestone[] internal milestones;
 
+    // NOTE: new state is appended after `milestones` so the pre-existing slot
+    // layout (relied on by storage-poking tests/tooling) stays stable.
+
+    /// @dev SR-03: timestamp the active dispute was opened at. Scalar — only one
+    /// dispute is active at a time, so this never lives in the Milestone struct
+    /// (whose storage stride must stay 6 slots). Only meaningful while
+    /// `activeDisputeMilestoneId != type(uint256).max`.
+    uint64 public disputedAt;
+
+    /// @dev SR-03: pending mutual-consent settlement for the active dispute.
+    /// Cleared on any settlement and whenever a new dispute opens.
+    DisputeSettlementProposal public disputeSettlementProposal;
+
+    /// @dev SR-09: per-milestone delegation scope (see DelegatedAuthority).
+    mapping(address => mapping(address => uint256)) public delegatedMilestoneScope;
+
     constructor(
         DealConfig memory config,
         MilestoneConfig[] memory milestoneConfigs,
         WidenedAuthorityConfig memory widenedConfig,
-        uint32 submissionTimeoutSeconds_
+        uint32 submissionTimeoutSeconds_,
+        uint32 disputeTimeoutSeconds_,
+        DisputeTimeoutFallback disputeTimeoutFallback_
     ) {
         if (submissionTimeoutSeconds_ == 0) {
             revert InvalidSubmissionTimeout();
+        }
+        // SR-03: covers zero implicitly (MIN_DISPUTE_TIMEOUT_SECONDS > 0).
+        if (disputeTimeoutSeconds_ < MIN_DISPUTE_TIMEOUT_SECONDS) {
+            revert InvalidDisputeTimeout();
         }
         _validateDealConfig(config, milestoneConfigs);
 
@@ -107,6 +147,8 @@ contract MilestoneEscrow is ReentrancyGuard {
         activeDisputeMilestoneId = type(uint256).max;
         authorityModelVersion = AUTHORITY_MODEL_MVP;
         submissionTimeoutSeconds = submissionTimeoutSeconds_;
+        disputeTimeoutSeconds = disputeTimeoutSeconds_;
+        disputeTimeoutFallback = disputeTimeoutFallback_;
 
         _initializeMilestones(milestoneConfigs);
 
@@ -154,8 +196,7 @@ contract MilestoneEscrow is ReentrancyGuard {
 
     function fundMilestone(uint256 milestoneId) external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Fund, milestoneId);
-        address fundingSource = _payerForAction(msg.sender, AuthorityAction.Fund);
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
+        address fundingSource = _payerForAction(msg.sender, AuthorityAction.Fund, milestoneId);
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
         if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
 
@@ -177,8 +218,8 @@ contract MilestoneEscrow is ReentrancyGuard {
 
     function fundAllMilestones() external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Fund, currentMilestoneIndex);
-        address fundingSource = _payerForAction(msg.sender, AuthorityAction.Fund);
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
+        address fundingSource =
+            _payerForAction(msg.sender, AuthorityAction.Fund, currentMilestoneIndex);
 
         uint256 milestoneCount_ = milestones.length;
         if (currentMilestoneIndex >= milestoneCount_) revert InvalidMilestoneIndex();
@@ -210,7 +251,6 @@ contract MilestoneEscrow is ReentrancyGuard {
 
     function submitMilestone(uint256 milestoneId, bytes32 evidenceHash) external {
         _requireAction(msg.sender, AuthorityAction.Submit, milestoneId);
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
         if (evidenceHash == bytes32(0)) revert InvalidEvidenceHash();
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
         if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
@@ -236,7 +276,6 @@ contract MilestoneEscrow is ReentrancyGuard {
         Milestone storage milestone = milestones[milestoneId];
         if (milestone.status != MilestoneStatus.Submitted) revert InvalidMilestoneState();
         if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
         if (block.timestamp > milestone.reviewDeadline) revert DeadlinePassed();
 
         milestone.status = MilestoneStatus.Approved;
@@ -252,7 +291,6 @@ contract MilestoneEscrow is ReentrancyGuard {
         Milestone storage milestone = milestones[milestoneId];
         if (milestone.status != MilestoneStatus.Submitted) revert InvalidMilestoneState();
         if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
         if (block.timestamp <= milestone.reviewDeadline) revert DeadlineNotReached();
 
         _payoutMilestone(milestoneId, milestone);
@@ -272,6 +310,14 @@ contract MilestoneEscrow is ReentrancyGuard {
         milestone.disputeHash = disputeHash;
         milestone.status = MilestoneStatus.Disputed;
         activeDisputeMilestoneId = milestoneId;
+        disputedAt = uint64(block.timestamp);
+        delete disputeSettlementProposal;
+
+        // SR-03: park the dispute. The disputed milestone waits for settlement
+        // behind the index while the rest of the deal keeps progressing.
+        if (milestoneId + 1 < milestones.length) {
+            _advanceCurrentMilestone();
+        }
 
         emit MilestoneDisputed(milestoneId, disputeHash);
     }
@@ -292,24 +338,89 @@ contract MilestoneEscrow is ReentrancyGuard {
         if (milestone.status != MilestoneStatus.Disputed) revert InvalidMilestoneState();
         if (buyerAmount + sellerAmount != milestone.amount) revert InvalidResolutionSplit();
 
-        uint256 feeAmount = (sellerAmount * dealConfig.protocolFeeBps) / 10_000;
-        uint256 sellerNetAmount = sellerAmount - feeAmount;
+        _settleDispute(milestoneId, buyerAmount, sellerAmount);
+    }
 
-        milestone.buyerAward = buyerAmount;
-        milestone.sellerAward = sellerAmount;
-        activeDisputeMilestoneId = type(uint256).max;
-        totalRefundedToBuyer += buyerAmount;
-        totalReleasedToSeller += sellerNetAmount;
-        totalFeesCollected += feeAmount;
-        _finalizeMilestone(
-            milestone, sellerAmount == 0 ? MilestoneStatus.Refunded : MilestoneStatus.PaidOut
-        );
+    /// @notice SR-03: a principal proposes a mutual-consent split of the active
+    /// dispute. Principals only — delegates cannot commit their principal to a
+    /// settlement. Either party may overwrite the pending proposal at any time.
+    function proposeDisputeSettlement(
+        uint256 milestoneId,
+        uint256 buyerAmount,
+        uint256 sellerAmount
+    ) external {
+        if (msg.sender != dealConfig.buyer && msg.sender != dealConfig.seller) {
+            revert Unauthorized();
+        }
+        if (
+            activeDisputeMilestoneId == type(uint256).max || activeDisputeMilestoneId != milestoneId
+        ) {
+            revert NoActiveDispute();
+        }
+        if (buyerAmount + sellerAmount != milestones[milestoneId].amount) {
+            revert InvalidResolutionSplit();
+        }
 
-        _creditPayout(dealConfig.buyer, buyerAmount);
-        _creditPayout(dealConfig.seller, sellerNetAmount);
-        _creditPayout(dealConfig.feeRecipient, feeAmount);
+        disputeSettlementProposal = DisputeSettlementProposal({
+            proposer: msg.sender, buyerAmount: buyerAmount, sellerAmount: sellerAmount
+        });
 
-        emit DisputeResolved(milestoneId, buyerAmount, sellerAmount, feeAmount);
+        emit DisputeSettlementProposed(milestoneId, msg.sender, buyerAmount, sellerAmount);
+    }
+
+    /// @notice SR-03: the principal counterparty accepts the pending settlement
+    /// proposal, executing it through the shared settlement path (protocol fee on
+    /// the seller portion, exactly as an arbiter ruling).
+    function acceptDisputeSettlement(uint256 milestoneId) external nonReentrant {
+        if (msg.sender != dealConfig.buyer && msg.sender != dealConfig.seller) {
+            revert Unauthorized();
+        }
+        if (
+            activeDisputeMilestoneId == type(uint256).max || activeDisputeMilestoneId != milestoneId
+        ) {
+            revert NoActiveDispute();
+        }
+
+        DisputeSettlementProposal memory proposal = disputeSettlementProposal;
+        if (proposal.proposer == address(0)) revert NoSettlementProposal();
+        if (proposal.proposer == msg.sender) revert CannotAcceptOwnProposal();
+
+        emit DisputeConsentSettled(milestoneId);
+        _settleDispute(milestoneId, proposal.buyerAmount, proposal.sellerAmount);
+    }
+
+    /// @notice SR-03: after the per-deal dispute timeout, either principal may
+    /// force the configured fallback outcome. This is the escape hatch against an
+    /// arbiter that never rules; the long default timeout keeps arbiter rulings
+    /// and consent settlements strictly preferable.
+    function resolveDisputeByTimeout(uint256 milestoneId) external nonReentrant {
+        if (msg.sender != dealConfig.buyer && msg.sender != dealConfig.seller) {
+            revert Unauthorized();
+        }
+        if (
+            activeDisputeMilestoneId == type(uint256).max || activeDisputeMilestoneId != milestoneId
+        ) {
+            revert NoActiveDispute();
+        }
+        if (block.timestamp <= uint256(disputedAt) + disputeTimeoutSeconds) {
+            revert DisputeTimeoutNotReached();
+        }
+
+        uint256 amount = milestones[milestoneId].amount;
+        uint256 buyerAmount;
+        uint256 sellerAmount;
+
+        if (disputeTimeoutFallback == DisputeTimeoutFallback.RefundBuyer) {
+            buyerAmount = amount;
+        } else if (disputeTimeoutFallback == DisputeTimeoutFallback.ReleaseSeller) {
+            sellerAmount = amount;
+        } else {
+            sellerAmount = amount / 2;
+            buyerAmount = amount - sellerAmount;
+        }
+
+        emit DisputeTimeoutResolved(milestoneId, uint8(disputeTimeoutFallback));
+        _settleDispute(milestoneId, buyerAmount, sellerAmount);
     }
 
     function cancelUnfundedMilestones() external {
@@ -347,7 +458,6 @@ contract MilestoneEscrow is ReentrancyGuard {
     /// once the submission window has elapsed with the milestone still in Funded.
     function reclaimUnsubmittedMilestone(uint256 milestoneId) external nonReentrant {
         _requireAction(msg.sender, AuthorityAction.Reclaim, milestoneId);
-        if (activeDisputeMilestoneId != type(uint256).max) revert ActiveDisputeExists();
         if (milestoneId >= milestones.length) revert InvalidMilestoneIndex();
         if (milestoneId != currentMilestoneIndex) revert InvalidMilestoneSequence();
 
@@ -389,11 +499,13 @@ contract MilestoneEscrow is ReentrancyGuard {
     /// @notice SR-09: a delegator revokes a delegation it previously granted.
     /// @dev Without this, delegations configured at construction were irrevocable
     /// for the lifetime of the escrow. Zeroing the permission mask makes the
-    /// delegate fail `_isAuthorizedForRole` for every previously delegated action.
+    /// delegate fail `_isAuthorizedForRole` for every previously delegated action;
+    /// the milestone scope is cleared alongside so no stale grant survives.
     function revokeDelegation(address delegate) external {
         if (delegatedPermissions[msg.sender][delegate] == 0) revert NoSuchDelegation();
 
         delegatedPermissions[msg.sender][delegate] = 0;
+        delete delegatedMilestoneScope[msg.sender][delegate];
         emit DelegationRevoked(msg.sender, delegate);
     }
 
@@ -498,6 +610,8 @@ contract MilestoneEscrow is ReentrancyGuard {
             if (delegation.permissions == 0 || !delegation.active) {
                 revert InvalidDelegatedAuthority();
             }
+            // SR-09: a zero milestone scope could never authorize anything.
+            if (delegation.milestoneScopeMask == 0) revert InvalidDelegatedAuthority();
 
             for (uint256 j = 0; j < i; j++) {
                 if (
@@ -518,6 +632,8 @@ contract MilestoneEscrow is ReentrancyGuard {
             if ((delegation.permissions & ~allowed) != 0) revert PrivilegeEscalation();
 
             delegatedPermissions[delegation.delegator][delegation.delegate] = delegation.permissions;
+            delegatedMilestoneScope[delegation.delegator][delegation.delegate] =
+            delegation.milestoneScopeMask;
         }
 
         authorityModelVersion = AUTHORITY_MODEL_WIDENED_V1;
@@ -545,8 +661,11 @@ contract MilestoneEscrow is ReentrancyGuard {
         }
     }
 
-    function _requireAction(address actor, AuthorityAction action, uint256) internal view {
-        if (_isAuthorized(actor, action)) {
+    function _requireAction(address actor, AuthorityAction action, uint256 milestoneId)
+        internal
+        view
+    {
+        if (_isAuthorized(actor, action, milestoneId)) {
             return;
         }
 
@@ -554,7 +673,7 @@ contract MilestoneEscrow is ReentrancyGuard {
         revert UnauthorizedDelegateOrTopology();
     }
 
-    function _payerForAction(address actor, AuthorityAction action)
+    function _payerForAction(address actor, AuthorityAction action, uint256 milestoneId)
         internal
         view
         returns (address)
@@ -564,7 +683,9 @@ contract MilestoneEscrow is ReentrancyGuard {
                 return actor;
             }
 
-            if (_isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action)) {
+            if (_isAuthorizedForRole(
+                    actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+                )) {
                 return dealConfig.buyer;
             }
         }
@@ -572,34 +693,52 @@ contract MilestoneEscrow is ReentrancyGuard {
         return actor;
     }
 
-    function _isAuthorized(address actor, AuthorityAction action) internal view returns (bool) {
+    function _isAuthorized(address actor, AuthorityAction action, uint256 milestoneId)
+        internal
+        view
+        returns (bool)
+    {
         if (action == AuthorityAction.Fund) {
-            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Submit) {
-            return _isAuthorizedForRole(actor, dealConfig.seller, ParticipantRole.Seller, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.seller, ParticipantRole.Seller, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Approve) {
-            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Claim) {
-            return _isAuthorizedForRole(actor, dealConfig.seller, ParticipantRole.Seller, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.seller, ParticipantRole.Seller, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Dispute) {
-            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Resolve) {
-            return _isAuthorizedForRole(actor, dealConfig.arbiter, ParticipantRole.Arbiter, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.arbiter, ParticipantRole.Arbiter, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Reclaim) {
             // SR-01: reclaiming an unsubmitted funded milestone is a buyer action.
-            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+            );
         }
 
         if (action == AuthorityAction.Cancel) {
@@ -608,7 +747,9 @@ contract MilestoneEscrow is ReentrancyGuard {
             // the deal's future milestones without counterparty consent. Cancel only
             // ever touches PendingFunding milestones (buyer's own un-committed funds),
             // so it is properly a buyer prerogative.
-            return _isAuthorizedForRole(actor, dealConfig.buyer, ParticipantRole.Buyer, action);
+            return _isAuthorizedForRole(
+                actor, dealConfig.buyer, ParticipantRole.Buyer, action, milestoneId
+            );
         }
 
         return false;
@@ -618,7 +759,8 @@ contract MilestoneEscrow is ReentrancyGuard {
         address actor,
         address principal,
         ParticipantRole requiredRole,
-        AuthorityAction action
+        AuthorityAction action,
+        uint256 milestoneId
     ) internal view returns (bool) {
         if (actor == principal) {
             return true;
@@ -641,7 +783,22 @@ contract MilestoneEscrow is ReentrancyGuard {
             return false;
         }
 
-        return (permissionMask & uint32(1 << uint8(action))) != 0;
+        if ((permissionMask & uint32(1 << uint8(action))) == 0) {
+            return false;
+        }
+
+        // SR-09: per-milestone scope. Principals never reach this code (early
+        // return above); a delegate must additionally hold the scope bit for the
+        // milestone it acts on. `type(uint256).max` is the deal-wide grant and the
+        // only mask that covers milestone ids > 255.
+        uint256 scopeMask = delegatedMilestoneScope[principal][actor];
+        if (scopeMask == type(uint256).max) {
+            return true;
+        }
+        if (milestoneId > 255) {
+            return false;
+        }
+        return (scopeMask >> milestoneId) & 1 == 1;
     }
 
     function _allowedPermissionsForRole(ParticipantRole role) internal pure returns (uint32) {
@@ -684,24 +841,83 @@ contract MilestoneEscrow is ReentrancyGuard {
         emit MilestoneClaimed(milestoneId, sellerAmount, feeAmount);
     }
 
+    /// @dev SR-03: shared settlement path for every dispute exit (arbiter ruling,
+    /// mutual consent, timeout fallback). Awards directly and never advances the
+    /// index — the index already advanced when the dispute was parked at
+    /// openDispute (or never left the disputed milestone when it is the last one).
+    /// All callers MUST have verified the milestoneId is the active dispute and
+    /// that the split sums to the milestone amount.
+    function _settleDispute(uint256 milestoneId, uint256 buyerAmount, uint256 sellerAmount)
+        internal
+    {
+        Milestone storage milestone = milestones[milestoneId];
+
+        uint256 feeAmount = (sellerAmount * dealConfig.protocolFeeBps) / 10_000;
+        uint256 sellerNetAmount = sellerAmount - feeAmount;
+
+        milestone.buyerAward = buyerAmount;
+        milestone.sellerAward = sellerAmount;
+        milestone.status = sellerAmount == 0 ? MilestoneStatus.Refunded : MilestoneStatus.PaidOut;
+        activeDisputeMilestoneId = type(uint256).max;
+        delete disputeSettlementProposal;
+        totalRefundedToBuyer += buyerAmount;
+        totalReleasedToSeller += sellerNetAmount;
+        totalFeesCollected += feeAmount;
+
+        _maybeCompleteDeal();
+
+        _creditPayout(dealConfig.buyer, buyerAmount);
+        _creditPayout(dealConfig.seller, sellerNetAmount);
+        _creditPayout(dealConfig.feeRecipient, feeAmount);
+
+        emit DisputeResolved(milestoneId, buyerAmount, sellerAmount, feeAmount);
+    }
+
     function _finalizeMilestone(Milestone storage milestone, MilestoneStatus terminalStatus)
         internal
     {
         milestone.status = terminalStatus;
 
         if (currentMilestoneIndex + 1 < milestones.length) {
-            currentMilestoneIndex++;
-            // SR-01 fairness: if the next milestone was pre-funded (fundAllMilestones),
-            // restart its submission clock now that it becomes the actionable one, so a
-            // long prior milestone cannot pre-expire a seller's submission window.
-            Milestone storage next = milestones[currentMilestoneIndex];
-            if (next.status == MilestoneStatus.Funded) {
-                next.fundedAt = uint64(block.timestamp);
-            }
-        } else {
-            dealStatus = DealStatus.Completed;
-            emit DealCompleted();
+            _advanceCurrentMilestone();
         }
+        _maybeCompleteDeal();
+    }
+
+    /// @dev Shared by _finalizeMilestone and openDispute (SR-03 dispute parking).
+    function _advanceCurrentMilestone() internal {
+        currentMilestoneIndex++;
+        // SR-01 fairness: if the next milestone was pre-funded (fundAllMilestones),
+        // restart its submission clock now that it becomes the actionable one, so a
+        // long prior milestone cannot pre-expire a seller's submission window.
+        Milestone storage next = milestones[currentMilestoneIndex];
+        if (next.status == MilestoneStatus.Funded) {
+            next.fundedAt = uint64(block.timestamp);
+        }
+    }
+
+    /// @dev SR-03: a parked dispute means "last milestone reached terminal" no
+    /// longer implies the deal is done. The deal completes only when every
+    /// milestone is terminal and no dispute is pending. A Cancelled deal stays
+    /// Cancelled — a later dispute settlement on it still pays out, but must not
+    /// flip Cancelled to Completed.
+    function _maybeCompleteDeal() internal {
+        if (dealStatus == DealStatus.Cancelled) return;
+        if (activeDisputeMilestoneId != type(uint256).max) return;
+
+        uint256 milestoneCount_ = milestones.length;
+        for (uint256 i = 0; i < milestoneCount_; i++) {
+            MilestoneStatus status = milestones[i].status;
+            if (
+                status != MilestoneStatus.PaidOut && status != MilestoneStatus.Refunded
+                    && status != MilestoneStatus.Cancelled
+            ) {
+                return;
+            }
+        }
+
+        dealStatus = DealStatus.Completed;
+        emit DealCompleted();
     }
 
     function _safeTransfer(address to, uint256 amount) internal {

@@ -10,6 +10,7 @@ import {
     AUTHORITY_MODEL_WIDENED_V1,
     AuthorityAction,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     MilestoneConfig,
     ParticipantRole,
     TopologyParticipant,
@@ -113,8 +114,10 @@ contract EscrowFactoryWideningTest is Test {
         WidenedAuthorityConfig memory config = _defaultWidenedConfig();
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](2);
         uint32 fundPermission = uint32(1 << uint8(AuthorityAction.Fund));
-        delegations[0] = DelegatedAuthority(BUYER, BUYER_DELEGATE, fundPermission, true);
-        delegations[1] = DelegatedAuthority(BUYER, BUYER_DELEGATE, fundPermission, true);
+        delegations[0] =
+            DelegatedAuthority(BUYER, BUYER_DELEGATE, fundPermission, true, type(uint256).max);
+        delegations[1] =
+            DelegatedAuthority(BUYER, BUYER_DELEGATE, fundPermission, true, type(uint256).max);
         config.delegations = delegations;
 
         vm.expectRevert(abi.encodeWithSelector(DuplicateDelegation.selector));
@@ -124,8 +127,9 @@ contract EscrowFactoryWideningTest is Test {
     function testCreateEscrowWidenedRevertsForSelfDelegationLoop() public {
         WidenedAuthorityConfig memory config = _defaultWidenedConfig();
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
-        delegations[0] =
-            DelegatedAuthority(BUYER, BUYER, uint32(1 << uint8(AuthorityAction.Fund)), true);
+        delegations[0] = DelegatedAuthority(
+            BUYER, BUYER, uint32(1 << uint8(AuthorityAction.Fund)), true, type(uint256).max
+        );
         config.delegations = delegations;
 
         vm.expectRevert(abi.encodeWithSelector(SelfDelegation.selector));
@@ -135,8 +139,9 @@ contract EscrowFactoryWideningTest is Test {
     function testCreateEscrowWidenedRevertsForZeroDelegationAddress() public {
         WidenedAuthorityConfig memory config = _defaultWidenedConfig();
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
-        delegations[0] =
-            DelegatedAuthority(BUYER, address(0), uint32(1 << uint8(AuthorityAction.Fund)), true);
+        delegations[0] = DelegatedAuthority(
+            BUYER, address(0), uint32(1 << uint8(AuthorityAction.Fund)), true, type(uint256).max
+        );
         config.delegations = delegations;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
@@ -147,12 +152,38 @@ contract EscrowFactoryWideningTest is Test {
         WidenedAuthorityConfig memory config = _defaultWidenedConfig();
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
         delegations[0] = DelegatedAuthority(
-            SELLER, BUYER_DELEGATE, uint32(1 << uint8(AuthorityAction.Resolve)), true
+            SELLER,
+            BUYER_DELEGATE,
+            uint32(1 << uint8(AuthorityAction.Resolve)),
+            true,
+            type(uint256).max
         );
         config.delegations = delegations;
 
         vm.expectRevert(abi.encodeWithSelector(PrivilegeEscalation.selector));
         factory.createEscrowWidened(BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), config);
+    }
+
+    // SR-09: the factory mirrors the escrow's zero-scope rejection.
+    function testCreateEscrowWidenedRevertsForZeroMilestoneScopeMask() public {
+        WidenedAuthorityConfig memory config = _defaultWidenedConfig();
+        config.delegations[0].milestoneScopeMask = 0;
+
+        vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
+        factory.createEscrowWidened(BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), config);
+    }
+
+    // SR-09: a narrowed (non-max) scope is accepted and stored verbatim.
+    function testCreateEscrowWidenedStoresNarrowedMilestoneScope() public {
+        WidenedAuthorityConfig memory config = _defaultWidenedConfig();
+        config.delegations[0].milestoneScopeMask = uint256(1) << 0;
+
+        address escrowAddress = factory.createEscrowWidened(
+            BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), config
+        );
+
+        MilestoneEscrow escrow = MilestoneEscrow(escrowAddress);
+        assertEq(escrow.delegatedMilestoneScope(BUYER, BUYER_DELEGATE), uint256(1) << 0);
     }
 
     function _milestones() internal pure returns (MilestoneConfig[] memory milestones) {
@@ -169,7 +200,7 @@ contract EscrowFactoryWideningTest is Test {
 
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
         delegations[0] = DelegatedAuthority(
-            BUYER, BUYER_DELEGATE, uint32(1 << uint8(AuthorityAction.Fund)), true
+            BUYER, BUYER_DELEGATE, uint32(1 << uint8(AuthorityAction.Fund)), true, type(uint256).max
         );
 
         config = WidenedAuthorityConfig({

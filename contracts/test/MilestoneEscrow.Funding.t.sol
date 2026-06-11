@@ -8,6 +8,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -18,8 +19,7 @@ import {
     Unauthorized,
     InvalidMilestoneState,
     InvalidMilestoneIndex,
-    InvalidMilestoneSequence,
-    ActiveDisputeExists
+    InvalidMilestoneSequence
 } from "src/MilestackErrors.sol";
 import { MockERC20 } from "test/mocks/MockERC20.sol";
 
@@ -49,7 +49,14 @@ contract MilestoneEscrowFundingTest is Test {
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
         milestoneConfigs[1] = MilestoneConfig({ amount: 2_000e6, reviewWindowSeconds: 5 days });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         token.mint(BUYER, 10_000e6);
         vm.prank(BUYER);
@@ -124,16 +131,26 @@ contract MilestoneEscrowFundingTest is Test {
         escrow.fundAllMilestones();
     }
 
-    function testFundingRevertsIfActiveDisputeExists() public {
-        vm.store(address(escrow), bytes32(uint256(8)), bytes32(uint256(0)));
-
+    // SR-03: a parked dispute no longer freezes the rest of the deal — funding
+    // the next milestone keeps working while the disputed one awaits settlement.
+    function testFundingNextMilestoneWorksDuringParkedDispute() public {
         vm.prank(BUYER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
         escrow.fundMilestone(0);
 
+        vm.prank(SELLER);
+        escrow.submitMilestone(0, keccak256("evidence"));
+
         vm.prank(BUYER);
-        vm.expectRevert(abi.encodeWithSelector(ActiveDisputeExists.selector));
-        escrow.fundAllMilestones();
+        escrow.openDispute(0, keccak256("dispute"));
+
+        assertEq(escrow.activeDisputeMilestoneId(), 0);
+        assertEq(escrow.currentMilestoneIndex(), 1);
+
+        vm.prank(BUYER);
+        escrow.fundMilestone(1);
+
+        assertEq(uint256(escrow.getMilestone(1).status), uint256(MilestoneStatus.Funded));
+        assertEq(uint256(escrow.getMilestone(0).status), uint256(MilestoneStatus.Disputed));
     }
 
     function _mvpWidenedConfig() internal pure returns (WidenedAuthorityConfig memory config) {

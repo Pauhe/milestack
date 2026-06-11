@@ -40,6 +40,14 @@ enum AuthorityAction {
     Reclaim
 }
 
+/// @dev SR-03: outcome applied when an active dispute times out without an
+/// arbiter ruling or a mutual-consent settlement.
+enum DisputeTimeoutFallback {
+    RefundBuyer,
+    ReleaseSeller,
+    Split
+}
+
 uint8 constant AUTHORITY_MODEL_MVP = 0;
 uint8 constant AUTHORITY_MODEL_WIDENED_V1 = 1;
 
@@ -53,6 +61,11 @@ uint16 constant MAX_PROTOCOL_FEE_BPS = 10_000;
 /// rounds the fee to zero at low bps. Requiring amount >= 10_000 guarantees a
 /// non-zero fee at every supported bps >= 1 (10_000 * 1 / 10_000 == 1).
 uint256 constant MIN_MILESTONE_AMOUNT = 10_000;
+
+/// @dev SR-03: technical floor for the per-deal dispute timeout (5 minutes).
+/// This only guards against unusably small values; the protective default
+/// (60 days) lives in the factory (DEFAULT_DISPUTE_TIMEOUT_SECONDS).
+uint32 constant MIN_DISPUTE_TIMEOUT_SECONDS = 300;
 
 uint32 constant PERMISSION_FUND = 1 << 0;
 uint32 constant PERMISSION_SUBMIT = 1 << 1;
@@ -102,6 +115,22 @@ struct DelegatedAuthority {
     address delegate;
     uint32 permissions;
     bool active;
+    /// @dev SR-09: per-milestone scope. Bit i grants the delegate authority over
+    /// milestone i; `type(uint256).max` is the explicit deal-wide grant. A zero
+    /// mask is invalid (it would be a delegation that can never act). The factory
+    /// does not cap milestone counts, so a deal can in principle exceed 256
+    /// milestones: only the deal-wide max covers milestone ids > 255 — a non-max
+    /// mask simply never authorizes those ids. Scoping therefore only ever
+    /// narrows authority (grants a subset); it can never escalate.
+    uint256 milestoneScopeMask;
+}
+
+/// @dev SR-03: a pending mutual-consent settlement for the active dispute.
+/// Single slot per escrow — at most one dispute is active at a time.
+struct DisputeSettlementProposal {
+    address proposer;
+    uint256 buyerAmount;
+    uint256 sellerAmount;
 }
 
 struct WidenedAuthorityConfig {

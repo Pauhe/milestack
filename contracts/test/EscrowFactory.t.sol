@@ -10,6 +10,8 @@ import {
     AuthorityAction,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
+    MIN_DISPUTE_TIMEOUT_SECONDS,
     MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
@@ -27,6 +29,7 @@ import {
     InvalidReviewWindow,
     InvalidFeeBps,
     InvalidMetadataHash,
+    InvalidDisputeTimeout,
     InvalidParticipantRole,
     InvalidDelegatedAuthority,
     DuplicateDelegation,
@@ -274,8 +277,9 @@ contract EscrowFactoryTest is Test {
         address observer = config.participants[3].account;
 
         config.participants[3].active = false;
-        config.delegations[0] =
-            DelegatedAuthority(observer, BUYER, uint32(1 << uint8(AuthorityAction.Fund)), true);
+        config.delegations[0] = DelegatedAuthority(
+            observer, BUYER, uint32(1 << uint8(AuthorityAction.Fund)), true, type(uint256).max
+        );
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
         factory.createEscrowWidened(BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), config);
@@ -299,7 +303,8 @@ contract EscrowFactoryTest is Test {
             ARBITER,
             config.participants[3].account,
             uint32(1 << uint8(AuthorityAction.Resolve)),
-            true
+            true,
+            type(uint256).max
         );
 
         address escrow = factory.createEscrowWidened(
@@ -323,6 +328,98 @@ contract EscrowFactoryTest is Test {
 
         vm.expectRevert(abi.encodeWithSelector(PrivilegeEscalation.selector));
         factory.createEscrowWidened(BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), config);
+    }
+
+    // ----- SR-03: dispute-timeout config plumbing -----
+
+    function testCreateEscrowAppliesPlatformDisputeDefaults() public {
+        address escrowAddress =
+            factory.createEscrow(BUYER, SELLER, ARBITER, METADATA_HASH, _milestones());
+
+        MilestoneEscrow escrow = MilestoneEscrow(escrowAddress);
+        assertEq(escrow.disputeTimeoutSeconds(), factory.DEFAULT_DISPUTE_TIMEOUT_SECONDS());
+        assertEq(escrow.disputeTimeoutSeconds(), 60 days);
+        assertEq(uint8(escrow.disputeTimeoutFallback()), uint8(DisputeTimeoutFallback.RefundBuyer));
+        assertEq(
+            uint8(factory.DEFAULT_DISPUTE_TIMEOUT_FALLBACK()),
+            uint8(DisputeTimeoutFallback.RefundBuyer)
+        );
+    }
+
+    function testCreateEscrowWidenedAppliesPlatformDisputeDefaults() public {
+        address escrowAddress = factory.createEscrowWidened(
+            BUYER, SELLER, ARBITER, METADATA_HASH, _milestones(), _validWidenedConfig()
+        );
+
+        MilestoneEscrow escrow = MilestoneEscrow(escrowAddress);
+        assertEq(escrow.disputeTimeoutSeconds(), 60 days);
+        assertEq(uint8(escrow.disputeTimeoutFallback()), uint8(DisputeTimeoutFallback.RefundBuyer));
+    }
+
+    function testCreateEscrowWithDisputeConfigAppliesOverrides() public {
+        address escrowAddress = factory.createEscrowWithDisputeConfig(
+            BUYER,
+            SELLER,
+            ARBITER,
+            METADATA_HASH,
+            _milestones(),
+            DisputeTimeoutFallback.Split,
+            MIN_DISPUTE_TIMEOUT_SECONDS
+        );
+
+        MilestoneEscrow escrow = MilestoneEscrow(escrowAddress);
+        assertEq(escrow.disputeTimeoutSeconds(), MIN_DISPUTE_TIMEOUT_SECONDS);
+        assertEq(uint8(escrow.disputeTimeoutFallback()), uint8(DisputeTimeoutFallback.Split));
+        // Everything else still comes from the factory.
+        assertEq(escrow.token(), USDC);
+        assertEq(escrow.protocolFeeBps(), 100);
+    }
+
+    function testCreateEscrowWithDisputeConfigRejectsTimeoutBelowFloor() public {
+        vm.expectRevert(abi.encodeWithSelector(InvalidDisputeTimeout.selector));
+        factory.createEscrowWithDisputeConfig(
+            BUYER,
+            SELLER,
+            ARBITER,
+            METADATA_HASH,
+            _milestones(),
+            DisputeTimeoutFallback.RefundBuyer,
+            MIN_DISPUTE_TIMEOUT_SECONDS - 1
+        );
+    }
+
+    function testCreateEscrowWidenedWithDisputeConfigAppliesOverrides() public {
+        address escrowAddress = factory.createEscrowWidenedWithDisputeConfig(
+            BUYER,
+            SELLER,
+            ARBITER,
+            METADATA_HASH,
+            _milestones(),
+            _validWidenedConfig(),
+            DisputeTimeoutFallback.ReleaseSeller,
+            7 days
+        );
+
+        MilestoneEscrow escrow = MilestoneEscrow(escrowAddress);
+        assertEq(escrow.disputeTimeoutSeconds(), 7 days);
+        assertEq(
+            uint8(escrow.disputeTimeoutFallback()), uint8(DisputeTimeoutFallback.ReleaseSeller)
+        );
+        assertEq(escrow.authorityModelVersion(), AUTHORITY_MODEL_WIDENED_V1);
+    }
+
+    function testCreateEscrowWidenedWithDisputeConfigRejectsTimeoutBelowFloor() public {
+        vm.expectRevert(abi.encodeWithSelector(InvalidDisputeTimeout.selector));
+        factory.createEscrowWidenedWithDisputeConfig(
+            BUYER,
+            SELLER,
+            ARBITER,
+            METADATA_HASH,
+            _milestones(),
+            _validWidenedConfig(),
+            DisputeTimeoutFallback.RefundBuyer,
+            0
+        );
     }
 
     function testDeployScriptRunDeploysFactoryFromEnv() public {
@@ -373,8 +470,9 @@ contract EscrowFactoryTest is Test {
         participants[3] = TopologyParticipant(observer, ParticipantRole.Observer, true);
 
         DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
-        delegations[0] =
-            DelegatedAuthority(BUYER, observer, uint32(1 << uint8(AuthorityAction.Fund)), true);
+        delegations[0] = DelegatedAuthority(
+            BUYER, observer, uint32(1 << uint8(AuthorityAction.Fund)), true, type(uint256).max
+        );
 
         config = WidenedAuthorityConfig({
             modelVersion: AUTHORITY_MODEL_WIDENED_V1,

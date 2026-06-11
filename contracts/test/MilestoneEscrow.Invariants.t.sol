@@ -9,6 +9,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -44,7 +45,14 @@ contract MilestoneEscrowHandler is Test {
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
         milestoneConfigs[1] = MilestoneConfig({ amount: 2_000e6, reviewWindowSeconds: 3 days });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         token.mint(BUYER, 10_000e6);
         vm.prank(BUYER);
@@ -155,6 +163,51 @@ contract MilestoneEscrowHandler is Test {
         _syncMaxIndex();
     }
 
+    // SR-03: mutual-consent settlement. The milestone id and split are derived
+    // BEFORE vm.prank — the derivation staticcalls the escrow and would consume
+    // the prank otherwise (silently neutering the action).
+    function proposeSettlement(bool fromBuyer, uint16 sellerShareBps) external {
+        uint256 disputeIndex = escrow.activeDisputeMilestoneId();
+        if (disputeIndex == type(uint256).max) return;
+
+        Milestone memory milestone = escrow.getMilestone(disputeIndex);
+        uint256 sellerAmount = (milestone.amount * (sellerShareBps % 10_001)) / 10_000;
+        uint256 buyerAmount = milestone.amount - sellerAmount;
+        address proposer = fromBuyer ? BUYER : SELLER;
+
+        vm.prank(proposer);
+        try escrow.proposeDisputeSettlement(disputeIndex, buyerAmount, sellerAmount) { } catch { }
+
+        _syncMaxIndex();
+    }
+
+    function acceptSettlement(bool asBuyer) external {
+        uint256 disputeIndex = escrow.activeDisputeMilestoneId();
+        if (disputeIndex == type(uint256).max) return;
+
+        address acceptor = asBuyer ? BUYER : SELLER;
+
+        vm.prank(acceptor);
+        try escrow.acceptDisputeSettlement(disputeIndex) { } catch { }
+
+        _syncMaxIndex();
+    }
+
+    // SR-03: timeout fallback. Warps past the dispute timeout first so the
+    // action is reachable, keeping time monotonic.
+    function resolveByTimeout(bool asBuyer) external {
+        uint256 disputeIndex = escrow.activeDisputeMilestoneId();
+        if (disputeIndex == type(uint256).max) return;
+
+        vm.warp(block.timestamp + escrow.disputeTimeoutSeconds() + 1);
+        address caller = asBuyer ? BUYER : SELLER;
+
+        vm.prank(caller);
+        try escrow.resolveDisputeByTimeout(disputeIndex) { } catch { }
+
+        _syncMaxIndex();
+    }
+
     // SR-02 pull payments: drain a random party's credit so the conservation
     // invariant also covers the pull path. NothingToWithdraw reverts are ignored.
     function withdrawArbitrary(uint256 rawParty) external {
@@ -215,7 +268,14 @@ contract MilestoneEscrowHandlerZeroMilestones is Test {
 
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](0);
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function deriveMilestoneIdForTest(uint256) external pure returns (uint256) {
@@ -468,10 +528,12 @@ contract MilestoneEscrowInvariantTest is StdInvariant, Test {
         }
 
         assertEq(disputeCount, 1, "active dispute pointer implies exactly one disputed milestone");
-        assertEq(
+        // SR-03: a dispute is parked behind the index unless it is on the last
+        // milestone (nothing to advance to), so it can never sit ahead of it.
+        assertLe(
             disputeIndex,
             escrow.currentMilestoneIndex(),
-            "disputed milestone must stay at the current index"
+            "disputed milestone can never sit ahead of the current index"
         );
     }
 
@@ -485,8 +547,15 @@ contract MilestoneEscrowInvariantTest is StdInvariant, Test {
         );
         assertEq(currentIndex, handler.maxObservedIndex(), "current index must never move backward");
 
+        uint256 disputeIndex = escrow.activeDisputeMilestoneId();
         for (uint256 i = 0; i < currentIndex; i++) {
             MilestoneStatus status = escrow.getMilestone(i).status;
+            // SR-03: exactly the parked active dispute may sit behind the index
+            // in Disputed state; everything else must be terminal.
+            if (status == MilestoneStatus.Disputed) {
+                assertEq(i, disputeIndex, "only the parked active dispute may be behind the index");
+                continue;
+            }
             assertTrue(
                 status == MilestoneStatus.PaidOut || status == MilestoneStatus.Refunded,
                 "milestones before current index must remain terminal paid/refunded"
@@ -534,15 +603,21 @@ contract MilestoneEscrowInvariantTest is StdInvariant, Test {
         if (escrow.dealStatus() != DealStatus.Cancelled) return;
 
         uint256 milestoneCount = escrow.milestoneCount();
-
-        assertEq(
-            escrow.activeDisputeMilestoneId(),
-            type(uint256).max,
-            "cancelled deal cannot retain an active dispute"
-        );
+        uint256 disputeIndex = escrow.activeDisputeMilestoneId();
 
         for (uint256 i = 0; i < milestoneCount; i++) {
             MilestoneStatus status = escrow.getMilestone(i).status;
+            // SR-03: cancelling unfunded milestones is allowed while a dispute is
+            // parked, so a cancelled deal may still carry exactly that pending
+            // dispute; its later settlement pays out without un-cancelling the deal.
+            if (status == MilestoneStatus.Disputed) {
+                assertEq(
+                    i,
+                    disputeIndex,
+                    "a disputed milestone on a cancelled deal must be the active dispute"
+                );
+                continue;
+            }
             assertTrue(
                 status == MilestoneStatus.PaidOut || status == MilestoneStatus.Refunded
                     || status == MilestoneStatus.Cancelled,

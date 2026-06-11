@@ -8,6 +8,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -38,8 +39,14 @@ contract MilestoneEscrowReclaimTest is Test {
 
     function setUp() public {
         token = new MockERC20();
-        escrow =
-            new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), SUBMISSION_TIMEOUT);
+        escrow = new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            SUBMISSION_TIMEOUT,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
         token.mint(BUYER, 10_000e6);
         vm.prank(BUYER);
         token.approve(address(escrow), type(uint256).max);
@@ -73,7 +80,14 @@ contract MilestoneEscrowReclaimTest is Test {
 
     function testConstructorRejectsZeroTimeout() public {
         vm.expectRevert(abi.encodeWithSelector(InvalidSubmissionTimeout.selector));
-        new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), 0);
+        new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            0,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testBuyerReclaimsUnsubmittedMilestoneAfterTimeout() public {

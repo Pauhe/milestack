@@ -7,6 +7,7 @@ import { MilestoneEscrow } from "src/MilestoneEscrow.sol";
 import {
     DealConfig,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     Milestone,
     MilestoneConfig,
     MilestoneStatus,
@@ -58,7 +59,14 @@ contract MilestoneEscrowPullPaymentsTest is Test {
         milestoneConfigs[0] = MilestoneConfig({ amount: 1_000e6, reviewWindowSeconds: 5 days });
         milestoneConfigs[1] = MilestoneConfig({ amount: 2_000e6, reviewWindowSeconds: 3 days });
 
-        deployedEscrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        deployedEscrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _deployBlacklistEscrow()

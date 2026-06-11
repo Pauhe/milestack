@@ -7,6 +7,7 @@ import { MilestoneEscrow } from "src/MilestoneEscrow.sol";
 import {
     DealConfig,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     MIN_MILESTONE_AMOUNT,
     Milestone,
     MilestoneConfig,
@@ -495,7 +496,14 @@ contract MilestoneEscrowFuzzTest is Test {
         MilestoneConfig[] memory milestoneConfigs = new MilestoneConfig[](1);
         milestoneConfigs[0] = MilestoneConfig({ amount: amount, reviewWindowSeconds: reviewWindow });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         token.mint(BUYER, amount);
         vm.prank(BUYER);
@@ -526,7 +534,14 @@ contract MilestoneEscrowFuzzTest is Test {
         milestoneConfigs[1] =
             MilestoneConfig({ amount: amount1, reviewWindowSeconds: reviewWindow });
 
-        escrow = new MilestoneEscrow(config, milestoneConfigs, _mvpWidenedConfig(), 30 days);
+        escrow = new MilestoneEscrow(
+            config,
+            milestoneConfigs,
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function _deployTwoMilestoneEscrowWithFunding(

@@ -10,6 +10,7 @@ import {
     DealConfig,
     DealStatus,
     DelegatedAuthority,
+    DisputeTimeoutFallback,
     MilestoneConfig,
     MilestoneStatus,
     ParticipantRole,
@@ -56,8 +57,22 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
 
         token.mint(BUYER, 30_000e6);
 
-        mvpEscrow = new MilestoneEscrow(_config(), _milestones(), _mvpWidenedConfig(), 30 days);
-        widenedEscrow = new MilestoneEscrow(_config(), _milestones(), _widenedConfig(), 30 days);
+        mvpEscrow = new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _mvpWidenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
+        widenedEscrow = new MilestoneEscrow(
+            _config(),
+            _milestones(),
+            _widenedConfig(),
+            30 days,
+            60 days,
+            DisputeTimeoutFallback.RefundBuyer
+        );
 
         vm.prank(BUYER);
         token.approve(address(mvpEscrow), type(uint256).max);
@@ -169,7 +184,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidTopologyParticipant.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForNoneParticipantRole() public {
@@ -179,7 +196,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidParticipantRole.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalBuyerMissing() public {
@@ -188,7 +207,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalSellerMissing() public {
@@ -197,7 +218,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsWhenCanonicalArbiterMissing() public {
@@ -206,7 +229,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         WidenedAuthorityConfig memory config = _widenedConfigWithParticipants(participants);
 
         vm.expectRevert(abi.encodeWithSelector(InvalidPartyConfiguration.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForSelfDelegation() public {
@@ -214,7 +239,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].delegate = config.delegations[0].delegator;
 
         vm.expectRevert(abi.encodeWithSelector(SelfDelegation.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForInactiveDelegation() public {
@@ -222,7 +249,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].active = false;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForZeroPermissionDelegation() public {
@@ -230,7 +259,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].permissions = 0;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsWhenDelegatorMissingFromTopology() public {
@@ -238,7 +269,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[0].delegator = STRANGER;
 
         vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testConfigureWidenedAuthorityRevertsForPrivilegeEscalationPermissions() public {
@@ -246,13 +279,16 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         config.delegations[1].permissions = uint32(1 << uint8(AuthorityAction.Resolve));
 
         vm.expectRevert(abi.encodeWithSelector(PrivilegeEscalation.selector));
-        new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
     }
 
     function testWidenedFundRevertsWhenBuyerDelegationPermissionRemoved() public {
         WidenedAuthorityConfig memory config = _widenedConfig();
-        MilestoneEscrow escrowWithoutBuyerFundDelegation =
-            new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        MilestoneEscrow escrowWithoutBuyerFundDelegation = new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
 
         bytes32 buyerKey = keccak256(abi.encode(BUYER, DELEGATED_PERMISSIONS_SLOT));
         bytes32 buyerDelegateKey = keccak256(abi.encode(BUYER_DELEGATE, uint256(buyerKey)));
@@ -265,8 +301,9 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
 
     function testWidenedFundRevertsWhenDelegateNotInTopologyButDelegationExists() public {
         WidenedAuthorityConfig memory config = _widenedConfig();
-        MilestoneEscrow escrowWithInactiveDelegate =
-            new MilestoneEscrow(_config(), _milestones(), config, 30 days);
+        MilestoneEscrow escrowWithInactiveDelegate = new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
 
         bytes32 topologyKey = keccak256(abi.encode(BUYER_DELEGATE, uint256(15)));
         vm.store(address(escrowWithInactiveDelegate), topologyKey, bytes32(0));
@@ -360,6 +397,145 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
         mvpEscrow.revokeDelegation(BUYER_DELEGATE);
     }
 
+    // ----- SR-09: per-milestone delegation scoping -----
+
+    function testScopedDelegateCannotActOutsideItsMilestoneScope() public {
+        // BUYER -> BUYER_DELEGATE scoped to milestone 1 only.
+        MilestoneEscrow scopedEscrow = _deployEscrowWithScopedBuyerDelegate(uint256(1) << 1);
+
+        vm.prank(BUYER);
+        token.approve(address(scopedEscrow), type(uint256).max);
+
+        // Milestone 0 is out of scope.
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        scopedEscrow.fundMilestone(0);
+
+        // The principal moves the deal to milestone 1.
+        vm.prank(BUYER);
+        scopedEscrow.fundMilestone(0);
+        vm.prank(SELLER);
+        scopedEscrow.submitMilestone(0, EVIDENCE_HASH);
+        vm.prank(BUYER);
+        scopedEscrow.approveMilestone(0);
+        assertEq(scopedEscrow.currentMilestoneIndex(), 1);
+
+        // Milestone 1 is in scope: the delegate can fund and approve it.
+        vm.prank(BUYER_DELEGATE);
+        scopedEscrow.fundMilestone(1);
+
+        vm.prank(SELLER);
+        scopedEscrow.submitMilestone(1, EVIDENCE_HASH);
+
+        vm.prank(BUYER_DELEGATE);
+        scopedEscrow.approveMilestone(1);
+
+        assertEq(uint256(scopedEscrow.getMilestone(1).status), uint256(MilestoneStatus.PaidOut));
+    }
+
+    function testDelegateScopedToMilestoneZeroCannotActOnMilestoneOne() public {
+        MilestoneEscrow scopedEscrow = _deployEscrowWithScopedBuyerDelegate(uint256(1) << 0);
+
+        vm.prank(BUYER);
+        token.approve(address(scopedEscrow), type(uint256).max);
+
+        // Milestone 0 is in scope.
+        vm.prank(BUYER_DELEGATE);
+        scopedEscrow.fundMilestone(0);
+
+        vm.prank(SELLER);
+        scopedEscrow.submitMilestone(0, EVIDENCE_HASH);
+
+        vm.prank(BUYER);
+        scopedEscrow.approveMilestone(0);
+        assertEq(scopedEscrow.currentMilestoneIndex(), 1);
+
+        // Milestone 1 is out of scope for every delegated action.
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        scopedEscrow.fundMilestone(1);
+
+        // fundAllMilestones authorizes against currentMilestoneIndex (1) — also out
+        // of scope.
+        vm.prank(BUYER_DELEGATE);
+        vm.expectRevert(abi.encodeWithSelector(UnauthorizedDelegateOrTopology.selector));
+        scopedEscrow.fundAllMilestones();
+
+        // The principal is never scope-restricted.
+        vm.prank(BUYER);
+        scopedEscrow.fundMilestone(1);
+        assertEq(uint256(scopedEscrow.getMilestone(1).status), uint256(MilestoneStatus.Funded));
+    }
+
+    function testDealWideScopeMaxAuthorizesEveryMilestone() public {
+        // The default widened fixture grants type(uint256).max scope.
+        assertEq(widenedEscrow.delegatedMilestoneScope(BUYER, BUYER_DELEGATE), type(uint256).max);
+
+        vm.prank(BUYER_DELEGATE);
+        widenedEscrow.fundMilestone(0);
+
+        vm.prank(SELLER);
+        widenedEscrow.submitMilestone(0, EVIDENCE_HASH);
+
+        vm.prank(BUYER_DELEGATE);
+        widenedEscrow.approveMilestone(0);
+
+        vm.prank(BUYER_DELEGATE);
+        widenedEscrow.fundMilestone(1);
+
+        assertEq(uint256(widenedEscrow.getMilestone(1).status), uint256(MilestoneStatus.Funded));
+    }
+
+    function testConfigureWidenedAuthorityRevertsForZeroMilestoneScopeMask() public {
+        WidenedAuthorityConfig memory config = _widenedConfig();
+        config.delegations[0].milestoneScopeMask = 0;
+
+        vm.expectRevert(abi.encodeWithSelector(InvalidDelegatedAuthority.selector));
+        new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
+    }
+
+    function testRevokeDelegationClearsMilestoneScope() public {
+        assertEq(widenedEscrow.delegatedMilestoneScope(BUYER, BUYER_DELEGATE), type(uint256).max);
+
+        vm.prank(BUYER);
+        widenedEscrow.revokeDelegation(BUYER_DELEGATE);
+
+        assertEq(widenedEscrow.delegatedPermissions(BUYER, BUYER_DELEGATE), 0);
+        assertEq(widenedEscrow.delegatedMilestoneScope(BUYER, BUYER_DELEGATE), 0);
+    }
+
+    function _deployEscrowWithScopedBuyerDelegate(uint256 scopeMask)
+        internal
+        returns (MilestoneEscrow deployed)
+    {
+        TopologyParticipant[] memory participants = new TopologyParticipant[](4);
+        participants[0] = TopologyParticipant(BUYER, ParticipantRole.Buyer, true);
+        participants[1] = TopologyParticipant(SELLER, ParticipantRole.Seller, true);
+        participants[2] = TopologyParticipant(ARBITER, ParticipantRole.Arbiter, true);
+        participants[3] = TopologyParticipant(BUYER_DELEGATE, ParticipantRole.Observer, true);
+
+        DelegatedAuthority[] memory delegations = new DelegatedAuthority[](1);
+        delegations[0] = DelegatedAuthority(
+            BUYER,
+            BUYER_DELEGATE,
+            uint32(1 << uint8(AuthorityAction.Fund)) | uint32(1 << uint8(AuthorityAction.Approve)),
+            true,
+            scopeMask
+        );
+
+        WidenedAuthorityConfig memory config = WidenedAuthorityConfig({
+            modelVersion: AUTHORITY_MODEL_WIDENED_V1,
+            participants: participants,
+            delegations: delegations
+        });
+
+        deployed = new MilestoneEscrow(
+            _config(), _milestones(), config, 30 days, 60 days, DisputeTimeoutFallback.RefundBuyer
+        );
+    }
+
     function _config() internal view returns (DealConfig memory) {
         return DealConfig({
             buyer: BUYER,
@@ -438,16 +614,22 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
             BUYER_DELEGATE,
             uint32(1 << uint8(AuthorityAction.Fund)) | uint32(1 << uint8(AuthorityAction.Approve))
                 | uint32(1 << uint8(AuthorityAction.Dispute)),
-            true
+            true,
+            type(uint256).max
         );
         delegations[1] = DelegatedAuthority(
             SELLER,
             SELLER_DELEGATE,
             uint32(1 << uint8(AuthorityAction.Submit)) | uint32(1 << uint8(AuthorityAction.Claim)),
-            true
+            true,
+            type(uint256).max
         );
         delegations[2] = DelegatedAuthority(
-            ARBITER, ARBITER_DELEGATE, uint32(1 << uint8(AuthorityAction.Resolve)), true
+            ARBITER,
+            ARBITER_DELEGATE,
+            uint32(1 << uint8(AuthorityAction.Resolve)),
+            true,
+            type(uint256).max
         );
 
         config = WidenedAuthorityConfig({
@@ -474,16 +656,22 @@ contract MilestoneEscrowDelegationAndTopologyTest is Test {
             BUYER_DELEGATE,
             uint32(1 << uint8(AuthorityAction.Fund)) | uint32(1 << uint8(AuthorityAction.Approve))
                 | uint32(1 << uint8(AuthorityAction.Dispute)),
-            true
+            true,
+            type(uint256).max
         );
         delegations[1] = DelegatedAuthority(
             SELLER,
             SELLER_DELEGATE,
             uint32(1 << uint8(AuthorityAction.Submit)) | uint32(1 << uint8(AuthorityAction.Claim)),
-            true
+            true,
+            type(uint256).max
         );
         delegations[2] = DelegatedAuthority(
-            ARBITER, ARBITER_DELEGATE, uint32(1 << uint8(AuthorityAction.Resolve)), true
+            ARBITER,
+            ARBITER_DELEGATE,
+            uint32(1 << uint8(AuthorityAction.Resolve)),
+            true,
+            type(uint256).max
         );
 
         config = WidenedAuthorityConfig({
