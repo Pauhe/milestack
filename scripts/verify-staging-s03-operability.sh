@@ -284,6 +284,8 @@ required_execute = {
     "happyPath": ["escrowAddress", "submitTxHash", "approveTxHash"],
     "timeoutPath": ["escrowAddress", "submitTxHash", "claimTxHash"],
     "disputePath": ["escrowAddress", "submitTxHash", "openDisputeTxHash", "resolveDisputeTxHash"],
+    "consentPath": ["escrowAddress", "submitTxHash", "openDisputeTxHash", "proposeTxHash", "acceptTxHash"],
+    "disputeTimeoutPath": ["escrowAddress", "submitTxHash", "openDisputeTxHash", "timeoutResolveTxHash"],
 }
 for route, fields in required_execute.items():
     node = execute.get(route)
@@ -294,7 +296,7 @@ for route, fields in required_execute.items():
         if not isinstance(value, str) or not value.startswith("0x"):
             raise SystemExit(f"journey execute {route}.{field} malformed")
 
-print("[verify-staging-s03] journey-artifact=pass detail=all three journeys executed with on-chain tx evidence")
+print("[verify-staging-s03] journey-artifact=pass detail=all five journeys executed with on-chain tx evidence")
 PY
   then
     fail_gate "journey-artifact-check" "journey verification artifact invalid"

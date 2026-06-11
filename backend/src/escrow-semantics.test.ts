@@ -60,7 +60,7 @@ test("deriveMilestoneSemantics keeps deadline boundary inclusive and null disput
   assert.equal(malformedDispute.sellerCanClaim, false);
 });
 
-test("deriveMilestoneSemantics treats active disputes as non-actionable regardless of deadline", () => {
+test("deriveMilestoneSemantics treats the disputed milestone as non-actionable regardless of deadline", () => {
   const disputedEscrow = {
     current_milestone_index: 1,
     active_dispute_milestone_id: "1",
@@ -75,14 +75,48 @@ test("deriveMilestoneSemantics treats active disputes as non-actionable regardle
   assert.equal(semantics.disputeBlocksCurrentMilestone, true);
 });
 
-test("deriveEscrowOverviewSemantics nulls nextActionableMilestoneId while dispute is active", () => {
-  const withDispute = deriveEscrowOverviewSemantics({
+test("deriveMilestoneSemantics keeps later milestones actionable while a dispute is parked (SR-03)", () => {
+  // Dispute parked on milestone 0; the deal advanced to milestone 1.
+  const parkedDisputeEscrow = {
+    current_milestone_index: 1,
+    active_dispute_milestone_id: "0",
+  };
+
+  const current = deriveMilestoneSemantics({ milestone_id: 1, status: 2, review_deadline: "300" }, parkedDisputeEscrow, 200);
+  assert.equal(current.buyerCanApprove, true, "approval on the current milestone must not be blocked by a parked dispute");
+  assert.equal(current.isBlocked, false);
+  assert.equal(current.disputeBlocksCurrentMilestone, false);
+  // The contract rejects a second dispute deal-wide while one is active.
+  assert.equal(current.buyerCanDispute, false);
+  assert.equal(current.buyerDisputeBlockedReason, "Deal has an active dispute on milestone 0");
+
+  const afterDeadline = deriveMilestoneSemantics({ milestone_id: 1, status: 2, review_deadline: "300" }, parkedDisputeEscrow, 301);
+  assert.equal(afterDeadline.sellerCanClaim, true, "timeout claims on the current milestone must not be blocked by a parked dispute");
+
+  // The parked milestone itself stays blocked (it only exits via settlement).
+  const parked = deriveMilestoneSemantics({ milestone_id: 0, status: 5, review_deadline: "100" }, parkedDisputeEscrow, 200);
+  assert.equal(parked.isBlocked, true);
+  assert.equal(parked.buyerCanApprove, false);
+  assert.equal(parked.sellerCanClaim, false);
+});
+
+test("deriveEscrowOverviewSemantics only blocks the deal when the dispute sits on the current milestone", () => {
+  // Parked dispute: the deal advanced past the disputed milestone and stays actionable.
+  const parkedDispute = deriveEscrowOverviewSemantics({
     current_milestone_index: 2,
     active_dispute_milestone_id: "1",
   });
-  assert.equal(withDispute.isBlockedByDispute, true);
-  assert.equal(withDispute.activeDisputeMilestoneId, 1);
-  assert.equal(withDispute.nextActionableMilestoneId, null);
+  assert.equal(parkedDispute.isBlockedByDispute, false);
+  assert.equal(parkedDispute.activeDisputeMilestoneId, 1);
+  assert.equal(parkedDispute.nextActionableMilestoneId, 2);
+
+  // Last-milestone dispute: nothing to advance to, so the deal is blocked.
+  const lastMilestoneDispute = deriveEscrowOverviewSemantics({
+    current_milestone_index: 2,
+    active_dispute_milestone_id: "2",
+  });
+  assert.equal(lastMilestoneDispute.isBlockedByDispute, true);
+  assert.equal(lastMilestoneDispute.nextActionableMilestoneId, null);
 
   const withoutDispute = deriveEscrowOverviewSemantics({
     current_milestone_index: 2,

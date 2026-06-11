@@ -72,6 +72,10 @@ const defaultReviewWindowSeconds = Number(process.env.STAGING_REVIEW_WINDOW_SECO
 const timeoutReviewWindowSeconds = Number(process.env.STAGING_TIMEOUT_REVIEW_WINDOW_SECONDS ?? 120);
 const disputeBuyerShareBps = Number(process.env.STAGING_DISPUTE_BUYER_SHARE_BPS ?? 4_000);
 const timeoutWaitMarginSeconds = Number(process.env.STAGING_TIMEOUT_WAIT_MARGIN_SECONDS ?? 15);
+// SR-03: the contract floor (300s) keeps the dispute-timeout journey testable
+// live; the platform default (60 days) is deliberately untestable here.
+const disputeTimeoutSeconds = Number(process.env.STAGING_DISPUTE_TIMEOUT_SECONDS ?? 300);
+const disputeTimeoutFallbackRefundBuyer = 0;
 
 function requireEnvKey(name: string): `0x${string}` {
   const value = process.env[name];
@@ -113,6 +117,8 @@ type SeedPayload = {
     happyPath: SeedJourney;
     timeoutPath: SeedJourney;
     disputePath: SeedJourney;
+    consentPath: SeedJourney;
+    disputeTimeoutPath: SeedJourney;
   };
 };
 
@@ -135,6 +141,8 @@ const helperMilestoneAbi = parseAbi([
   // Must mirror the Milestone struct layout exactly — SR-01 added fundedAt.
   "function getMilestone(uint256 milestoneId) view returns (uint256 amount, uint8 status, uint32 reviewWindowSeconds, uint64 fundedAt, uint64 submittedAt, uint64 reviewDeadline, bytes32 evidenceHash, bytes32 disputeHash, uint256 buyerAward, uint256 sellerAward)",
   "function pendingWithdrawals(address recipient) view returns (uint256)",
+  // SR-03: timestamp the active dispute was opened at; drives the timeout wait.
+  "function disputedAt() view returns (uint64)",
 ]);
 
 const publicClient = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) });
@@ -307,22 +315,43 @@ async function bootstrapStaging() {
     args: [accounts.buyer.address],
   })) as bigint;
   assertCondition(
-    buyerUsdc >= milestoneAmount * 3n,
-    `buyer ${accounts.buyer.address} needs >= ${milestoneAmount * 3n} USDC units, has ${buyerUsdc}`
+    buyerUsdc >= milestoneAmount * 5n,
+    `buyer ${accounts.buyer.address} needs >= ${milestoneAmount * 5n} USDC units, has ${buyerUsdc}`
   );
 
-  async function createFundedEscrow(name: "happy" | "timeout" | "dispute", reviewWindow: number) {
-    const createData = encodeFunctionData({
-      abi: escrowFactoryAbi,
-      functionName: "createEscrow",
-      args: [
-        accounts.buyer.address,
-        accounts.seller.address,
-        accounts.arbiter.address,
-        demoMetadataHash,
-        [{ amount: milestoneAmount, reviewWindowSeconds: reviewWindow }],
-      ],
-    });
+  async function createFundedEscrow(
+    name: "happy" | "timeout" | "dispute" | "consent" | "disputeTimeout",
+    reviewWindow: number,
+    disputeConfig?: { fallback: number; timeoutSeconds: number }
+  ) {
+    // SR-03: plain createEscrow applies platform dispute defaults
+    // (RefundBuyer, 60 days); createEscrowWithDisputeConfig opts a deal into
+    // explicit per-deal dispute economics.
+    const createData = disputeConfig
+      ? encodeFunctionData({
+          abi: escrowFactoryAbi,
+          functionName: "createEscrowWithDisputeConfig",
+          args: [
+            accounts.buyer.address,
+            accounts.seller.address,
+            accounts.arbiter.address,
+            demoMetadataHash,
+            [{ amount: milestoneAmount, reviewWindowSeconds: reviewWindow }],
+            disputeConfig.fallback,
+            disputeConfig.timeoutSeconds,
+          ],
+        })
+      : encodeFunctionData({
+          abi: escrowFactoryAbi,
+          functionName: "createEscrow",
+          args: [
+            accounts.buyer.address,
+            accounts.seller.address,
+            accounts.arbiter.address,
+            demoMetadataHash,
+            [{ amount: milestoneAmount, reviewWindowSeconds: reviewWindow }],
+          ],
+        });
 
     const createHash = await sendTx(deployerPrivateKey, factoryAddress, createData, 5_000_000n);
     const createReceipt = await publicClient.getTransactionReceipt({ hash: createHash });
@@ -359,9 +388,14 @@ async function bootstrapStaging() {
   const happyEscrow = await createFundedEscrow("happy", defaultReviewWindowSeconds);
   const timeoutEscrow = await createFundedEscrow("timeout", timeoutReviewWindowSeconds);
   const disputeEscrow = await createFundedEscrow("dispute", defaultReviewWindowSeconds);
+  const consentEscrow = await createFundedEscrow("consent", defaultReviewWindowSeconds);
+  const disputeTimeoutEscrow = await createFundedEscrow("disputeTimeout", defaultReviewWindowSeconds, {
+    fallback: disputeTimeoutFallbackRefundBuyer,
+    timeoutSeconds: disputeTimeoutSeconds,
+  });
 
   const seed: SeedPayload = {
-    version: 1,
+    version: 2,
     environment,
     generatedAt: nowIso(),
     baseTimestamp: nowIso(),
@@ -394,6 +428,33 @@ async function bootstrapStaging() {
         dealId: "staging-dispute-001",
         milestoneId: 0,
         events: ["EscrowCreated", "MilestoneFunded", "MilestoneSubmitted", "MilestoneDisputed", "DisputeResolved"],
+      },
+      consentPath: {
+        escrowAddress: consentEscrow,
+        dealId: "staging-consent-001",
+        milestoneId: 0,
+        events: [
+          "EscrowCreated",
+          "MilestoneFunded",
+          "MilestoneSubmitted",
+          "MilestoneDisputed",
+          "DisputeSettlementProposed",
+          "DisputeConsentSettled",
+          "DisputeResolved",
+        ],
+      },
+      disputeTimeoutPath: {
+        escrowAddress: disputeTimeoutEscrow,
+        dealId: "staging-dispute-timeout-001",
+        milestoneId: 0,
+        events: [
+          "EscrowCreated",
+          "MilestoneFunded",
+          "MilestoneSubmitted",
+          "MilestoneDisputed",
+          "DisputeTimeoutResolved",
+          "DisputeResolved",
+        ],
       },
     },
   };
@@ -587,11 +648,155 @@ async function executeJourneys(seed: SeedPayload) {
   const dispute = await verifyJourney("dispute", seed.journeys.disputePath, sellerAward > 0n ? 7 : 8);
   assertCondition(dispute.activeDisputeState === "none", "dispute: activeDispute.state should be none after resolution");
 
+  // SR-03 consent path: submit -> open dispute -> seller proposes a 50/50
+  // split -> buyer accepts. Settles through the shared settlement path
+  // (DisputeConsentSettled + DisputeResolved), no MilestoneClaimed ever fires.
+  const consentEscrow = seed.journeys.consentPath.escrowAddress as `0x${string}`;
+  let consentSubmitTx: `0x${string}`;
+  let consentOpenTx: `0x${string}`;
+  let consentProposeTx: `0x${string}`;
+  let consentAcceptTx: `0x${string}`;
+  if ((await milestoneStatus(consentEscrow)) === 7) {
+    console.log(`[seed-staging] consent already settled on-chain; resuming with recovered tx evidence`);
+    consentSubmitTx = await requireEventTxHash(consentEscrow, "MilestoneSubmitted");
+    consentOpenTx = await requireEventTxHash(consentEscrow, "MilestoneDisputed");
+    consentProposeTx = await requireEventTxHash(consentEscrow, "DisputeSettlementProposed");
+    consentAcceptTx = await requireEventTxHash(consentEscrow, "DisputeConsentSettled");
+  } else {
+    consentSubmitTx = await sendTx(
+      sellerPrivateKey,
+      consentEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "submitMilestone", args: [0n, eventHashLabel("staging-consent-evidence")] }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    consentOpenTx = await sendTx(
+      buyerPrivateKey,
+      consentEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "openDispute", args: [0n, eventHashLabel("staging-consent-dispute-hash")] }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    const consentMilestone = await publicClient.readContract({
+      address: consentEscrow,
+      abi: helperMilestoneAbi,
+      functionName: "getMilestone",
+      args: [0n],
+    });
+    const consentAmount = consentMilestone[0] as bigint;
+    const consentBuyerAward = consentAmount / 2n;
+    const consentSellerAward = consentAmount - consentBuyerAward;
+
+    consentProposeTx = await sendTx(
+      sellerPrivateKey,
+      consentEscrow,
+      encodeFunctionData({
+        abi: milestoneEscrowAbi,
+        functionName: "proposeDisputeSettlement",
+        args: [0n, consentBuyerAward, consentSellerAward],
+      }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    consentAcceptTx = await sendTx(
+      buyerPrivateKey,
+      consentEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "acceptDisputeSettlement", args: [0n] }),
+      500_000n
+    );
+  }
+  await triggerSyncWithRetry();
+
+  // sellerAward > 0 on a 50/50 split -> terminal status 7 (PaidOut).
+  const consent = await verifyJourney("consent", seed.journeys.consentPath, 7);
+  assertCondition(
+    consent.claimAttribution === null,
+    "consent: settlement emits no MilestoneClaimed, claimAttribution must be null"
+  );
+  assertCondition(consent.activeDisputeState === "none", "consent: activeDispute.state should be none after settlement");
+
+  // SR-03 dispute-timeout path: submit -> open dispute -> wait until a chain
+  // block timestamp strictly exceeds disputedAt + disputeTimeoutSeconds ->
+  // buyer forces the configured RefundBuyer fallback.
+  const disputeTimeoutEscrow = seed.journeys.disputeTimeoutPath.escrowAddress as `0x${string}`;
+  let disputeTimeoutSubmitTx: `0x${string}`;
+  let disputeTimeoutOpenTx: `0x${string}`;
+  let disputeTimeoutResolveTx: `0x${string}`;
+  if ((await milestoneStatus(disputeTimeoutEscrow)) === 8) {
+    console.log(`[seed-staging] disputeTimeout already settled on-chain; resuming with recovered tx evidence`);
+    disputeTimeoutSubmitTx = await requireEventTxHash(disputeTimeoutEscrow, "MilestoneSubmitted");
+    disputeTimeoutOpenTx = await requireEventTxHash(disputeTimeoutEscrow, "MilestoneDisputed");
+    disputeTimeoutResolveTx = await requireEventTxHash(disputeTimeoutEscrow, "DisputeTimeoutResolved");
+  } else {
+    disputeTimeoutSubmitTx = await sendTx(
+      sellerPrivateKey,
+      disputeTimeoutEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "submitMilestone", args: [0n, eventHashLabel("staging-dispute-timeout-evidence")] }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    disputeTimeoutOpenTx = await sendTx(
+      buyerPrivateKey,
+      disputeTimeoutEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "openDispute", args: [0n, eventHashLabel("staging-dispute-timeout-hash")] }),
+      500_000n
+    );
+    await triggerSyncWithRetry();
+
+    const disputedAt = (await publicClient.readContract({
+      address: disputeTimeoutEscrow,
+      abi: helperMilestoneAbi,
+      functionName: "disputedAt",
+    })) as bigint;
+    const disputeDeadline = disputedAt + BigInt(disputeTimeoutSeconds);
+    console.log(`[seed-staging] disputeTimeout disputedAt=${disputedAt} deadline=${disputeDeadline} waiting for expiry on-chain`);
+
+    const disputeWaitDeadlineMs =
+      Date.now() + (Number(disputeDeadline - BigInt(Math.floor(Date.now() / 1000))) + timeoutWaitMarginSeconds + 120) * 1000;
+    for (;;) {
+      const block = await publicClient.getBlock();
+      if (block.timestamp > disputeDeadline + BigInt(timeoutWaitMarginSeconds)) {
+        break;
+      }
+      assertCondition(Date.now() < disputeWaitDeadlineMs, "disputeTimeout journey: dispute timeout did not expire within wait budget");
+      await sleep(10_000);
+    }
+
+    disputeTimeoutResolveTx = await sendTx(
+      buyerPrivateKey,
+      disputeTimeoutEscrow,
+      encodeFunctionData({ abi: milestoneEscrowAbi, functionName: "resolveDisputeByTimeout", args: [0n] }),
+      500_000n
+    );
+  }
+  await triggerSyncWithRetry();
+
+  // RefundBuyer fallback refunds the full amount -> terminal status 8 (Refunded).
+  const disputeTimeout = await verifyJourney("disputeTimeout", seed.journeys.disputeTimeoutPath, 8);
+  assertCondition(
+    disputeTimeout.claimAttribution === null,
+    "disputeTimeout: settlement emits no MilestoneClaimed, claimAttribution must be null"
+  );
+  assertCondition(
+    disputeTimeout.activeDisputeState === "none",
+    "disputeTimeout: activeDispute.state should be none after timeout resolution"
+  );
+
   // SR-02 pull payments: settlements only credit pendingWithdrawals on each
   // escrow; prove the end-to-end claim flow by withdrawing every non-zero
   // credit for the actors we control. The fee recipient's credits stay pending
   // (its key is not a staging actor) — unclaimed credits are a valid state.
-  for (const journey of [seed.journeys.happyPath, seed.journeys.timeoutPath, seed.journeys.disputePath]) {
+  for (const journey of [
+    seed.journeys.happyPath,
+    seed.journeys.timeoutPath,
+    seed.journeys.disputePath,
+    seed.journeys.consentPath,
+    seed.journeys.disputeTimeoutPath,
+  ]) {
     const escrow = journey.escrowAddress as `0x${string}`;
     for (const [label, key] of [
       ["seller", sellerPrivateKey],
@@ -651,6 +856,19 @@ async function executeJourneys(seed: SeedPayload) {
       buyerAward: buyerAward.toString(),
       sellerAward: sellerAward.toString(),
     },
+    consentPath: {
+      escrowAddress: seed.journeys.consentPath.escrowAddress,
+      submitTxHash: consentSubmitTx,
+      openDisputeTxHash: consentOpenTx,
+      proposeTxHash: consentProposeTx,
+      acceptTxHash: consentAcceptTx,
+    },
+    disputeTimeoutPath: {
+      escrowAddress: seed.journeys.disputeTimeoutPath.escrowAddress,
+      submitTxHash: disputeTimeoutSubmitTx,
+      openDisputeTxHash: disputeTimeoutOpenTx,
+      timeoutResolveTxHash: disputeTimeoutResolveTx,
+    },
   };
 }
 
@@ -682,6 +900,10 @@ async function run() {
 
     let executeOutput: Record<string, unknown> | null = null;
     if (mode === "execute" || mode === "all") {
+      assertCondition(
+        seed.journeys.consentPath && seed.journeys.disputeTimeoutPath,
+        "seed file predates the SR-03 journeys (consentPath/disputeTimeoutPath); re-run with STAGING_SEED_MODE=bootstrap first"
+      );
       markPhase("execute", "running", `backend=${backendUrl}`);
       executeOutput = await executeJourneys(seed);
       markPhase("execute", "complete", "all journeys verified through backend truth surfaces");

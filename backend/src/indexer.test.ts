@@ -175,19 +175,28 @@ test("syncIndexer batches escrow log discovery into bounded RPC fan-out for high
   setIndexerPublicClient(client);
 
   try {
+    // Public RPCs cap the eth_getLogs address-array size; the indexer chunks
+    // known escrows (default chunk size 5), so 24 escrows fan out into
+    // ceil(24 / 5) = 5 bounded calls per sync instead of one unbounded call.
+    const chunksPerSync = Math.ceil(highEscrowCount / 5);
+
     const firstRun = await syncIndexer();
 
     assert.equal(firstRun.insertedEventCount, highEscrowCount * 2);
     assert.equal(await getEventCount(), highEscrowCount * 2);
-    assert.equal(client.getEscrowGetLogsCallCount(), 1, "known escrows should be fetched in one batched getLogs call");
+    assert.equal(client.getEscrowGetLogsCallCount(), chunksPerSync, "known escrows should be fetched in bounded chunked getLogs calls");
+    assert.ok(
+      client.getLogsCalls().every((call) => call.addresses.length <= 5),
+      "no single getLogs call may exceed the address chunk size"
+    );
 
     const secondRun = await syncIndexer();
     assert.equal(secondRun.insertedEventCount, 0, "overlap replay remains idempotent");
     assert.equal(secondRun.replayedEventCount, highEscrowCount * 2);
     assert.equal(await getEventCount(), highEscrowCount * 2);
 
-    assert.equal(client.getEscrowGetLogsCallCount(), 2, "each sync should make one escrow batched getLogs call");
-    assert.equal(client.getLogsCallCount(), 4, "two syncs should call getLogs for factory + escrow batches");
+    assert.equal(client.getEscrowGetLogsCallCount(), chunksPerSync * 2, "each sync should make one chunked escrow getLogs pass");
+    assert.equal(client.getLogsCallCount(), (chunksPerSync + 1) * 2, "two syncs should call getLogs for factory + escrow chunks");
   } finally {
     resetIndexerPublicClient();
   }
@@ -1045,6 +1054,26 @@ function encodeNonIndexedData(eventName: string, args: Record<string, PrimitiveA
     return padUint(BigInt(args.amount ?? 0n));
   }
 
+  if (eventName === "MilestoneDisputed") {
+    return (args.disputeHash as `0x${string}`) ?? zeroHash;
+  }
+
+  if (eventName === "DisputeSettlementProposed") {
+    return (padUint(BigInt(args.buyerAmount ?? 0n)) + padUint(BigInt(args.sellerAmount ?? 0n)).slice(2)) as `0x${string}`;
+  }
+
+  if (eventName === "DisputeTimeoutResolved") {
+    return padUint(BigInt(args.fallbackApplied ?? 0n));
+  }
+
+  if (eventName === "DisputeResolved") {
+    return (
+      padUint(BigInt(args.buyerAmount ?? 0n)) +
+      padUint(BigInt(args.sellerAmount ?? 0n)).slice(2) +
+      padUint(BigInt(args.feeAmount ?? 0n)).slice(2)
+    ) as `0x${string}`;
+  }
+
   if (eventName === "WidenedAuthorityConfigured") {
     return (padUint(BigInt(args.participantCount ?? 0n)) + padUint(BigInt(args.delegationCount ?? 0n)).slice(2)) as `0x${string}`;
   }
@@ -1246,4 +1275,248 @@ test("syncIndexer clamps a maliciously large milestoneCount on EscrowCreated", a
     resetIndexerPublicClient();
     resetIndexerMetadataLoader();
   }
+});
+
+test("syncIndexer keeps SR-03 settlement events timeline-only and projects a parked consent settlement", async () => {
+  await resetDb();
+
+  const client = createMockClient();
+  const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
+
+  client.seed(factoryAddress, [
+    createLog(
+      escrowFactoryAbi,
+      "EscrowCreated",
+      {
+        escrow: ESCROW_ADDRESS,
+        buyer: BUYER,
+        seller: SELLER,
+        arbiter: ARBITER,
+        token: TOKEN,
+        milestoneCount: 2n,
+        metadataHash: METADATA_HASH,
+      },
+      100n,
+      makeTxHash(15000),
+      0
+    ),
+  ]);
+
+  client.seed(ESCROW_ADDRESS, [
+    createLog(milestoneEscrowAbi, "MilestoneFunded", { milestoneId: 0n, amount: 1000n }, 101n, makeTxHash(15001), 0),
+    createLog(milestoneEscrowAbi, "MilestoneSubmitted", { milestoneId: 0n, evidenceHash: zeroHash, submittedAt: 101n, reviewDeadline: 901n }, 102n, makeTxHash(15002), 0),
+    createLog(milestoneEscrowAbi, "MilestoneDisputed", { milestoneId: 0n, disputeHash: makeTxHash(7777) }, 103n, makeTxHash(15003), 0),
+    // Parked dispute: milestone 1 progresses to payout while the dispute on 0 is open.
+    createLog(milestoneEscrowAbi, "MilestoneFunded", { milestoneId: 1n, amount: 500n }, 104n, makeTxHash(15004), 0),
+    createLog(milestoneEscrowAbi, "MilestoneSubmitted", { milestoneId: 1n, evidenceHash: zeroHash, submittedAt: 104n, reviewDeadline: 904n }, 105n, makeTxHash(15005), 0),
+    createLog(milestoneEscrowAbi, "MilestoneClaimed", { milestoneId: 1n, sellerAmount: 495n, feeAmount: 5n }, 106n, makeTxHash(15006), 0),
+    createLog(milestoneEscrowAbi, "MilestoneApproved", { milestoneId: 1n }, 106n, makeTxHash(15006), 1),
+    // Mutual-consent settlement of the parked dispute.
+    createLog(milestoneEscrowAbi, "DisputeSettlementProposed", { milestoneId: 0n, proposer: SELLER, buyerAmount: 500n, sellerAmount: 500n }, 107n, makeTxHash(15007), 0),
+    createLog(milestoneEscrowAbi, "DisputeConsentSettled", { milestoneId: 0n }, 108n, makeTxHash(15008), 0),
+    createLog(milestoneEscrowAbi, "DisputeResolved", { milestoneId: 0n, buyerAmount: 500n, sellerAmount: 500n, feeAmount: 5n }, 108n, makeTxHash(15008), 1),
+    createLog(milestoneEscrowAbi, "DealCompleted", {}, 108n, makeTxHash(15008), 2),
+  ]);
+
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({ metadataUrl, verified: true, payload: METADATA_JSON, error: null }));
+
+  try {
+    const result = await syncIndexer();
+    assert.equal(result.insertedEventCount, 12);
+
+    const milestone0 = await getMilestone(31337, ESCROW_ADDRESS, 0);
+    assert.ok(milestone0);
+    assert.equal(milestone0.status, 7, "consent settlement with sellerAmount > 0 finalizes as PaidOut");
+    assert.equal(milestone0.buyer_award, "500");
+    assert.equal(milestone0.seller_award, "500");
+
+    const milestone1 = await getMilestone(31337, ESCROW_ADDRESS, 1);
+    assert.ok(milestone1);
+    assert.equal(milestone1.status, 7);
+
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
+    assert.ok(escrow);
+    assert.equal(escrow.active_dispute_milestone_id, null);
+    assert.equal(escrow.current_milestone_index, 1);
+    assert.equal(escrow.deal_status, dealStatusCompleted);
+
+    const timeline = await getTimeline(31337, ESCROW_ADDRESS);
+    const summariesByEvent = new Map(timeline.map((row) => [row.event_name, row.summary]));
+    assert.equal(summariesByEvent.get("DisputeSettlementProposed"), "Principal proposed a dispute settlement split");
+    assert.equal(summariesByEvent.get("DisputeConsentSettled"), "Dispute settled by mutual consent");
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
+test("syncIndexer records DisputeTimeoutResolved as timeline-only context for a fallback refund", async () => {
+  await resetDb();
+
+  const client = createMockClient();
+  const factoryAddress = deploymentManifest.contracts.escrowFactory.address;
+
+  client.seed(factoryAddress, [
+    createLog(
+      escrowFactoryAbi,
+      "EscrowCreated",
+      {
+        escrow: ESCROW_ADDRESS,
+        buyer: BUYER,
+        seller: SELLER,
+        arbiter: ARBITER,
+        token: TOKEN,
+        milestoneCount: 1n,
+        metadataHash: METADATA_HASH,
+      },
+      100n,
+      makeTxHash(16000),
+      0
+    ),
+  ]);
+
+  client.seed(ESCROW_ADDRESS, [
+    createLog(milestoneEscrowAbi, "MilestoneFunded", { milestoneId: 0n, amount: 1000n }, 101n, makeTxHash(16001), 0),
+    createLog(milestoneEscrowAbi, "MilestoneSubmitted", { milestoneId: 0n, evidenceHash: zeroHash, submittedAt: 101n, reviewDeadline: 901n }, 102n, makeTxHash(16002), 0),
+    createLog(milestoneEscrowAbi, "MilestoneDisputed", { milestoneId: 0n, disputeHash: makeTxHash(8888) }, 103n, makeTxHash(16003), 0),
+    createLog(milestoneEscrowAbi, "DisputeTimeoutResolved", { milestoneId: 0n, fallbackApplied: 0n }, 110n, makeTxHash(16004), 0),
+    createLog(milestoneEscrowAbi, "DisputeResolved", { milestoneId: 0n, buyerAmount: 1000n, sellerAmount: 0n, feeAmount: 0n }, 110n, makeTxHash(16004), 1),
+    createLog(milestoneEscrowAbi, "DealCompleted", {}, 110n, makeTxHash(16004), 2),
+  ]);
+
+  setIndexerPublicClient(client);
+  setIndexerMetadataLoader(async (metadataUrl) => ({ metadataUrl, verified: true, payload: METADATA_JSON, error: null }));
+
+  try {
+    const result = await syncIndexer();
+    assert.equal(result.insertedEventCount, 7);
+
+    const milestone = await getMilestone(31337, ESCROW_ADDRESS, 0);
+    assert.ok(milestone);
+    assert.equal(milestone.status, 8, "RefundBuyer fallback (sellerAmount = 0) finalizes as Refunded");
+    assert.equal(milestone.buyer_award, "1000");
+    assert.equal(milestone.seller_award, "0");
+
+    const escrow = await getEscrow(31337, ESCROW_ADDRESS);
+    assert.ok(escrow);
+    assert.equal(escrow.active_dispute_milestone_id, null);
+    assert.equal(escrow.total_refunded_to_buyer, "1000");
+    assert.equal(escrow.deal_status, dealStatusCompleted);
+
+    const timeline = await getTimeline(31337, ESCROW_ADDRESS);
+    const summariesByEvent = new Map(timeline.map((row) => [row.event_name, row.summary]));
+    assert.equal(summariesByEvent.get("DisputeTimeoutResolved"), "Dispute resolved by timeout fallback");
+  } finally {
+    resetIndexerPublicClient();
+    resetIndexerMetadataLoader();
+  }
+});
+
+test("rebuildIndexerFromPersistedEvents projects a parked dispute: later milestones progress while the dispute stays open", async () => {
+  await resetDb();
+
+  const chainId = 31337;
+  const client = createMockClient();
+  setIndexerPublicClient(client);
+
+  await insertEventRow(
+    chainId,
+    "10",
+    makeTxHash(17000),
+    "0",
+    ESCROW_ADDRESS,
+    "EscrowCreated",
+    "Escrow deployed",
+    JSON.stringify({
+      escrow: ESCROW_ADDRESS,
+      buyer: BUYER,
+      seller: SELLER,
+      arbiter: ARBITER,
+      token: TOKEN,
+      milestoneCount: "2",
+      metadataHash: METADATA_HASH,
+    })
+  );
+  await insertEventRow(chainId, "11", makeTxHash(17001), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: "0", amount: "1000" }));
+  await insertEventRow(chainId, "12", makeTxHash(17002), "0", ESCROW_ADDRESS, "MilestoneSubmitted", "Seller submitted milestone evidence", JSON.stringify({ milestoneId: "0", evidenceHash: zeroHash, submittedAt: "12", reviewDeadline: "912" }));
+  // SR-03: openDispute parks milestone 0 and advances the chain index to 1.
+  await insertEventRow(chainId, "13", makeTxHash(17003), "0", ESCROW_ADDRESS, "MilestoneDisputed", "Buyer opened a dispute", JSON.stringify({ milestoneId: "0", disputeHash: makeTxHash(9999) }));
+  await insertEventRow(chainId, "14", makeTxHash(17004), "0", ESCROW_ADDRESS, "MilestoneFunded", "Buyer funded milestone", JSON.stringify({ milestoneId: "1", amount: "500" }));
+  await insertEventRow(chainId, "15", makeTxHash(17005), "0", ESCROW_ADDRESS, "MilestoneSubmitted", "Seller submitted milestone evidence", JSON.stringify({ milestoneId: "1", evidenceHash: zeroHash, submittedAt: "15", reviewDeadline: "915" }));
+  await insertEventRow(chainId, "16", makeTxHash(17006), "0", ESCROW_ADDRESS, "MilestoneClaimed", "Milestone payout finalized", JSON.stringify({ milestoneId: "1", sellerAmount: "495", feeAmount: "5" }));
+  await insertEventRow(chainId, "16", makeTxHash(17006), "1", ESCROW_ADDRESS, "MilestoneApproved", "Buyer approved milestone", JSON.stringify({ milestoneId: "1" }));
+
+  await upsertMetadataCache({
+    metadataHash: METADATA_HASH,
+    metadataUrl: "mock://metadata",
+    verified: true,
+    payloadJson: JSON.stringify(METADATA_JSON),
+    error: null,
+    updatedAtBlock: "16",
+  });
+
+  try {
+    const result = await rebuildIndexerFromPersistedEvents();
+    assert.equal(result.replayedEventCount, 8);
+
+    const milestone0 = await getMilestone(chainId, ESCROW_ADDRESS, 0);
+    assert.ok(milestone0);
+    assert.equal(milestone0.status, 5, "the parked milestone stays Disputed until a settlement path resolves it");
+
+    const milestone1 = await getMilestone(chainId, ESCROW_ADDRESS, 1);
+    assert.ok(milestone1);
+    assert.equal(milestone1.status, 7, "milestone 1 progresses to payout during the open dispute");
+    assert.equal(milestone1.seller_award, "495");
+
+    const escrow = await getEscrow(chainId, ESCROW_ADDRESS);
+    assert.ok(escrow);
+    assert.equal(escrow.current_milestone_index, 1, "the index advances past the parked dispute at openDispute");
+    assert.equal(escrow.active_dispute_milestone_id, "0", "the dispute stays open behind the index");
+    assert.equal(escrow.deal_status, 1, "the deal cannot complete while a dispute is open");
+  } finally {
+    resetIndexerPublicClient();
+  }
+});
+
+test("deriveActorDetails attributes DisputeSettlementProposed to the proposer principal and stays conservative otherwise", () => {
+  const participants = {
+    buyer_address: BUYER,
+    seller_address: SELLER,
+    arbiter_address: ARBITER,
+  };
+
+  const sellerProposal = deriveActorDetails("DisputeSettlementProposed", participants, {
+    payload: { milestoneId: "0", proposer: SELLER, buyerAmount: "500", sellerAmount: "500" },
+  });
+  assert.deepEqual(sellerProposal, { address: SELLER, role: "seller" });
+
+  const buyerProposal = deriveActorDetails("DisputeSettlementProposed", participants, {
+    payload: { milestoneId: "0", proposer: BUYER.toUpperCase().replace("0X", "0x"), buyerAmount: "500", sellerAmount: "500" },
+  });
+  assert.deepEqual(buyerProposal, { address: BUYER, role: "buyer" });
+
+  const unknownProposer = deriveActorDetails("DisputeSettlementProposed", participants, {
+    payload: { milestoneId: "0", proposer: TOKEN, buyerAmount: "500", sellerAmount: "500" },
+  });
+  assert.equal(unknownProposer, null);
+
+  const missingProposer = deriveActorDetails("DisputeSettlementProposed", participants, { payload: { milestoneId: "0" } });
+  assert.equal(missingProposer, null);
+
+  const missingParticipants = deriveActorDetails("DisputeSettlementProposed", undefined, {
+    payload: { milestoneId: "0", proposer: SELLER },
+  });
+  assert.equal(missingParticipants, null);
+
+  // Consent acceptance and timeout resolution can come from either principal —
+  // never guessed.
+  assert.equal(deriveActorRole("DisputeConsentSettled"), null);
+  assert.equal(deriveActorRole("DisputeTimeoutResolved"), null);
+  assert.equal(deriveActorDetails("DisputeConsentSettled", participants), null);
+  assert.equal(deriveActorDetails("DisputeTimeoutResolved", participants), null);
+
+  assert.equal(summarizeTimelineEvent("DisputeSettlementProposed"), "Principal proposed a dispute settlement split");
+  assert.equal(summarizeTimelineEvent("DisputeConsentSettled"), "Dispute settled by mutual consent");
+  assert.equal(summarizeTimelineEvent("DisputeTimeoutResolved"), "Dispute resolved by timeout fallback");
 });

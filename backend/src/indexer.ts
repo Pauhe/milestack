@@ -79,6 +79,9 @@ const trackedEventNames = new Set([
   "MilestoneClaimed",
   "MilestoneDisputed",
   "DisputeResolved",
+  "DisputeSettlementProposed",
+  "DisputeConsentSettled",
+  "DisputeTimeoutResolved",
   "MilestoneCancelled",
   "MilestoneReclaimed",
   "PayoutCredited",
@@ -619,6 +622,13 @@ function applyEscrowLifecycleEvent(escrow: RebuildEscrow, event: ParsedEventEnve
       milestone.status = 5;
       milestone.disputeHash = asString(event.payload.disputeHash, "MilestoneDisputed.disputeHash");
       escrow.activeDisputeMilestoneId = milestoneId?.toString() ?? null;
+
+      // SR-03: openDispute parks the disputed milestone and advances
+      // currentMilestoneIndex on chain so the rest of the deal keeps
+      // progressing. Mirror that here — the disputed milestone is no longer
+      // the current one (unless it is the last milestone, where there is
+      // nothing left to advance to).
+      advanceCurrentMilestonePast(escrow, milestoneId ?? 0);
       break;
     }
     case "DisputeResolved": {
@@ -639,9 +649,19 @@ function applyEscrowLifecycleEvent(escrow: RebuildEscrow, event: ParsedEventEnve
       escrow.totalFeesCollected += feeAmount;
       escrow.activeDisputeMilestoneId = null;
 
-      advanceCurrentMilestoneIfTerminal(escrow, milestoneId ?? 0);
+      // SR-03: the index already advanced when the dispute was parked at
+      // openDispute; the Math.max inside keeps this a no-op for parked
+      // disputes settled after later milestones progressed.
+      advanceCurrentMilestonePast(escrow, milestoneId ?? 0);
       break;
     }
+    // SR-03 settlement context events are timeline-only. Every settlement path
+    // (arbiter ruling, mutual consent, timeout fallback) still emits the
+    // standard DisputeResolved, which carries the projection effects above.
+    case "DisputeSettlementProposed":
+    case "DisputeConsentSettled":
+    case "DisputeTimeoutResolved":
+      break;
     case "MilestoneClaimed": {
       if (!milestone) {
         return;
@@ -656,7 +676,7 @@ function applyEscrowLifecycleEvent(escrow: RebuildEscrow, event: ParsedEventEnve
       escrow.totalReleasedToSeller += sellerAmount;
       escrow.totalFeesCollected += feeAmount;
 
-      advanceCurrentMilestoneIfTerminal(escrow, milestoneId ?? 0);
+      advanceCurrentMilestonePast(escrow, milestoneId ?? 0);
       break;
     }
     case "MilestoneCancelled": {
@@ -685,7 +705,7 @@ function applyEscrowLifecycleEvent(escrow: RebuildEscrow, event: ParsedEventEnve
 
       escrow.totalRefundedToBuyer += reclaimedAmount;
 
-      advanceCurrentMilestoneIfTerminal(escrow, milestoneId ?? 0);
+      advanceCurrentMilestonePast(escrow, milestoneId ?? 0);
       break;
     }
     // PayoutCredited / Withdrawn are timeline-only (SR-02 pull payments). The
@@ -731,7 +751,11 @@ function ensureMilestone(escrow: RebuildEscrow, milestoneId: number) {
   return created;
 }
 
-function advanceCurrentMilestoneIfTerminal(escrow: RebuildEscrow, milestoneId: number) {
+// Moves the deal cursor past a milestone that became terminal or was parked by
+// a dispute (SR-03). Math.max keeps replays monotonic: settling a parked
+// dispute after later milestones already progressed never moves the cursor
+// backwards.
+function advanceCurrentMilestonePast(escrow: RebuildEscrow, milestoneId: number) {
   if (milestoneId + 1 < escrow.milestoneCount) {
     escrow.currentMilestoneIndex = Math.max(escrow.currentMilestoneIndex, milestoneId + 1);
   }
@@ -826,6 +850,12 @@ function summarizeBaseEvent(eventName: string) {
       return "Buyer opened a dispute";
     case "DisputeResolved":
       return "Arbiter resolved disputed milestone";
+    case "DisputeSettlementProposed":
+      return "Principal proposed a dispute settlement split";
+    case "DisputeConsentSettled":
+      return "Dispute settled by mutual consent";
+    case "DisputeTimeoutResolved":
+      return "Dispute resolved by timeout fallback";
     case "MilestoneCancelled":
       return "Remaining milestone cancelled";
     case "MilestoneReclaimed":
@@ -950,9 +980,32 @@ export function deriveActorRole(eventName: string, context?: TimelineSummaryCont
       return hasAdjacentApprovalForSameMilestone(context) ? "buyer" : null;
     case "DisputeResolved":
       return "arbiter";
+    // SR-03: the proposer is a principal address in the payload; without the
+    // deal participants we cannot prove which role it maps to. Acceptance and
+    // timeout resolution can come from either principal, so they stay
+    // unattributed rather than guessed.
+    case "DisputeSettlementProposed":
+    case "DisputeConsentSettled":
+    case "DisputeTimeoutResolved":
+      return null;
     default:
       return null;
   }
+}
+
+function readProposerRole(
+  context: TimelineSummaryContext | undefined,
+  participants: { buyer_address: string; seller_address: string }
+): "buyer" | "seller" | null {
+  const proposer = context?.payload?.proposer;
+  if (typeof proposer !== "string") {
+    return null;
+  }
+
+  const normalized = proposer.toLowerCase();
+  if (normalized === participants.buyer_address.toLowerCase()) return "buyer";
+  if (normalized === participants.seller_address.toLowerCase()) return "seller";
+  return null;
 }
 
 export function deriveActorDetails(
@@ -966,6 +1019,25 @@ export function deriveActorDetails(
     nextPayload?: Record<string, unknown> | null;
   }
 ) {
+  // SR-03: the settlement proposer is provable from the event payload once the
+  // deal participants are known — attribute buyer/seller from the proposer
+  // address instead of guessing from the event name.
+  if (eventName === "DisputeSettlementProposed") {
+    if (!participants) {
+      return null;
+    }
+
+    const proposerRole = readProposerRole(context, participants);
+    if (!proposerRole) {
+      return null;
+    }
+
+    return {
+      address: proposerRole === "buyer" ? participants.buyer_address : participants.seller_address,
+      role: proposerRole,
+    };
+  }
+
   const actorRole = deriveActorRole(eventName, context);
 
   if (!actorRole || !participants) {
