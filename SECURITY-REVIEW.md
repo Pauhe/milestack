@@ -347,7 +347,12 @@ production transactions and is testnet-only.
 ## What needs owner decision before mainnet
 
 All review findings (SR-01 … SR-15) are now fixed in source or closed as
-documented notes. The remaining pre-mainnet items are operational, not code
-findings: shared-Timescale provisioning (operator step), an external audit of
-the dispute-mechanics changes if budget allows, and the mainnet deploy decision
-itself (owner-gated).
+documented notes.
+
+**Owner decisions recorded (2026-06-11):**
+- The audit gate is satisfied by this completed security review; no external
+  audit is required before mainnet.
+- There will be **no per-deal cap**.
+
+The remaining mainnet gates are exactly two: shared-Timescale provisioning
+(operator step) and the mainnet go decision itself (owner-gated).
