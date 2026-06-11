@@ -27,11 +27,12 @@ buyer+seller+fee conserved to the milestone amount (verified, incl. fuzz tests).
 
 At review time it did **not** hold against *fund lock*: there were paths where
 deposited USDC could be frozen permanently by counterparty inaction or by
-USDC's blacklist (SR-01, SR-02, SR-03). SR-01 (buyer reclaim after submission
-timeout) and SR-02 (pull payments) have since been fixed in source; the
-remaining fund-lock path is SR-03 (unresponsive arbiter), which the spec
-explicitly accepts as an MVP trust assumption and stays flagged for a v1
-timeout fallback.
+USDC's blacklist (SR-01, SR-02, SR-03). All three are now fixed in source:
+SR-01 (buyer reclaim after submission timeout), SR-02 (pull payments), and
+SR-03 (scoped dispute freeze + mutual-consent settlement + per-deal timeout
+fallback). No known permanent fund-lock path remains for cooperative-or-absent
+counterparties; a recipient blacklisted by USDC forever still strands only
+their own credit (documented SR-02 residual).
 
 ## Findings summary
 
@@ -39,13 +40,13 @@ timeout fallback.
 |----|-----|-------|-------------|
 | SR-01 | High | Funded-but-unsubmitted milestone has no buyer refund/timeout | **Fixed** (reclaim after timeout) |
 | SR-02 | High | USDC blacklist/pause bricks atomic multi-recipient payouts | **Fixed** (pull payments) |
-| SR-03 | Med | Unresponsive arbiter freezes dispute + whole escrow | Owner decision (spec-acknowledged) |
+| SR-03 | Med | Unresponsive arbiter freezes dispute + whole escrow | **Fixed** (scoped freeze + consent + timeout fallback) |
 | SR-04 | Med | Escrow constructor not factory-restricted (validation bypass) | **Fixed** (constructor re-validation) |
 | SR-05 | Low | CEI: accounting written after transfers in `_payoutMilestone` | **Fixed** |
 | SR-06 | Info | No reentrancy guard (safe only via non-callback-token assumption) | **Fixed** |
 | SR-07 | Med | Either party can unilaterally cancel remaining unfunded milestones | **Fixed** (buyer-only) |
 | SR-08 | Low | Fee rounds to zero for sub-threshold milestones (fee evasion) | **Fixed** (min milestone amount) |
-| SR-09 | Low | Delegations are deal-wide and irrevocable | **Fixed** (revocation; per-milestone scope open) |
+| SR-09 | Low | Delegations are deal-wide and irrevocable | **Fixed** (revocation + per-milestone scoping) |
 | SR-10 | Info | Dead/transient milestone states can mislead indexers | Note |
 | SR-11 | Med | POST /sync unauthenticated → RPC-amplification DoS | **Fixed** |
 | SR-12 | Med | Metadata fetch had no timeout/size cap (latent SSRF/DoS) | **Fixed** (+ SSRF allowlist for owner) |
@@ -127,22 +128,34 @@ rescue authority, which would contradict the non-custodial claim. Regression
 suite: `MilestoneEscrow.PullPayments.t.sol` (blacklisted-seller dispute split,
 blacklisted feeRecipient isolation, credit accumulation, double-withdraw).
 
-### SR-03 — Med (spec-acknowledged) — Unresponsive arbiter freezes the escrow
-`contracts/src/MilestoneEscrow.sol:223-282`, guards at `:123,145,175,201,217`.
+### SR-03 — Med (spec-acknowledged) — Unresponsive arbiter freezes the escrow — **FIXED**
+`contracts/src/MilestoneEscrow.sol` (openDispute / settlement paths).
 
-**Exploit.** Once `openDispute` sets `activeDisputeMilestoneId`, the only exit is
-`resolveDispute` (arbiter-only). A passive/unreachable/colluding arbiter never
-resolves; meanwhile `activeDisputeMilestoneId != max` blocks funding, submission,
-approval, and claims on **all** milestones, freezing the whole deal.
+**Exploit (pre-fix).** Once `openDispute` set `activeDisputeMilestoneId`, the
+only exit was `resolveDispute` (arbiter-only). A passive/unreachable/colluding
+arbiter never resolves; meanwhile the dispute pointer blocked funding,
+submission, approval, and claims on **all** milestones, freezing the whole deal.
 
-**Impact.** Single point of failure → permanent lock of the disputed milestone
-and the rest of the deal. The spec ("Arbiter disappears") explicitly accepts this
-as an MVP trust assumption, so this is a documented limitation rather than a
-surprise — listed so the owner can prioritize a v1 fix.
-
-**Recommended fix.** Arbiter-resolution deadline with a default fallback (e.g.
-after a timeout, allow a full buyer refund or a buyer/seller-agreed split to
-close a stuck dispute).
+**Fix applied (owner decision, three parts).**
+1. *Scoped freeze:* `openDispute` parks the disputed milestone and advances
+   `currentMilestoneIndex`; every other milestone keeps funding/submission/
+   approval/claims working. One dispute may be active at a time; the deal
+   completes only when all milestones are terminal and no dispute is open.
+2. *Mutual consent:* buyer and seller (principals only, never delegates) can
+   settle an open dispute without the arbiter via
+   `proposeDisputeSettlement`/`acceptDisputeSettlement` (agreed split of the
+   disputed amount; proposer cannot self-accept; re-proposal overwrites).
+3. *Timeout fallback:* per-deal `disputeTimeoutFallback`
+   (RefundBuyer | ReleaseSeller | Split) and `disputeTimeoutSeconds`, set at
+   creation (`createEscrowWithDisputeConfig`; plain `createEscrow` applies the
+   platform defaults: **refund-to-buyer, 60 days**; contract floor 300s as a
+   technical bound). After the timeout either principal can invoke
+   `resolveDisputeByTimeout`. **Design rationale on record:** the protocol must
+   not pick a winner globally — the default outcome is a per-deal parameter,
+   the platform default refunds the buyer, and the long default timeout makes
+   stall-to-steal unattractive. All settlement paths emit the standard
+   `DisputeResolved` plus a provenance event
+   (`DisputeConsentSettled`/`DisputeTimeoutResolved`).
 
 ### SR-04 — Med — Escrow constructor is not factory-restricted
 `contracts/src/MilestoneEscrow.sol:71-86`, `EscrowFactory.sol:83,110`.
@@ -217,19 +230,22 @@ checks `amount != 0` (`EscrowFactory.sol:140`).
 **Recommended fix (owner decision).** Enforce a minimum milestone amount in
 factory validation, or accept the documented sub-cent leakage.
 
-### SR-09 — Low — Delegations are deal-wide and irrevocable
-`contracts/src/MilestoneEscrow.sol:417` (`_requireAction` ignores `milestoneId`),
-no revocation setter anywhere.
+### SR-09 — Low — Delegations are deal-wide and irrevocable — **FIXED**
+`contracts/src/MilestoneEscrow.sol` (delegation config/authorization).
 
-A widened-authority delegation grants a permission for the entire deal lifetime
+A widened-authority delegation granted a permission for the entire deal lifetime
 with no per-milestone scoping and no way to revoke a compromised delegate key.
-A leaked buyer-`Approve` delegate could approve-and-release every remaining
-milestone. Verified safe against privilege *escalation* (bitmask math is correct;
-Observer/self/duplicate delegation all rejected) — this is a least-privilege gap,
-not an escalation.
+Verified safe against privilege *escalation* (bitmask math correct) — a
+least-privilege gap, not an escalation.
 
-**Recommended fix (owner decision).** Add a delegator-gated revoke/`setActive`,
-and optionally per-milestone delegation scope.
+**Fix applied (two parts).** (1) Delegator-callable `revokeDelegation(delegate)`
+zeroes the permission mask and scope, emitting `DelegationRevoked`. (2)
+Per-milestone scoping: `DelegatedAuthority.milestoneScopeMask` (bit i ⇒
+milestone i; `type(uint256).max` = explicit deal-wide). Authorization now
+requires both the action permission bit and the milestone scope bit; principals
+are never scope-restricted; a zero mask is rejected at configuration.
+Escalation-safety preserved — scoping can only narrow a delegation, and all
+privilege-escalation rejection tests still pass.
 
 ### SR-10 — Info — Dead/transient states can mislead indexers
 `contracts/src/MilestackTypes.sol` (`Claimable`, `Resolved` never assigned;
@@ -330,10 +346,8 @@ production transactions and is testnet-only.
 
 ## What needs owner decision before mainnet
 
-Ranked (SR-01/02/04/05/06/07/08/09/11/12/13/14/15 are fixed in source and
-deployed to the staging factory):
-1. **SR-03** (Med) — arbiter-resolution timeout fallback (spec-acknowledged).
-   Deliberately NOT auto-fixed: a default outcome after arbiter inaction
-   changes the dispute game theory (who is favored by stalling) — a product
-   decision, not a code decision.
-2. **SR-09 residual** — per-milestone delegation scoping (revocation is fixed).
+All review findings (SR-01 … SR-15) are now fixed in source or closed as
+documented notes. The remaining pre-mainnet items are operational, not code
+findings: shared-Timescale provisioning (operator step), an external audit of
+the dispute-mechanics changes if budget allows, and the mainnet deploy decision
+itself (owner-gated).
