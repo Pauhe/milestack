@@ -38,6 +38,10 @@ vi.mock("@/components/dispute-resolution-form", () => ({
   DisputeResolutionForm: () => <div data-testid="dispute-resolution-form-stub" />,
 }));
 
+vi.mock("@/components/dispute-settlement-panel", () => ({
+  DisputeSettlementPanel: () => <div data-testid="dispute-settlement-panel-stub" />,
+}));
+
 vi.mock("@/lib/contracts/milestone-escrow", () => ({
   getDefaultEscrowAddress: () => "0x1111111111111111111111111111111111111111",
   normalizeAddress: (address: string) => {

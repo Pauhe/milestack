@@ -22,6 +22,7 @@ import { configuredChain } from "@/lib/chains";
 import { formatTimestamp, formatUsdc } from "@/lib/format";
 import { getMilestoneStatusLabel } from "@/lib/status";
 import { DisputeResolutionForm } from "@/components/dispute-resolution-form";
+import { DisputeSettlementPanel } from "@/components/dispute-settlement-panel";
 import {
   WorkflowCallout,
   WorkflowFreshnessBanner,
@@ -393,6 +394,13 @@ export default async function DisputePage({ params }: DisputePageProps) {
           ) : null}
         </article>
       </section>
+
+      <DisputeSettlementPanel
+        escrowAddress={escrowAddress}
+        milestoneId={parsedMilestoneId}
+        buyer={overview.buyer}
+        seller={overview.seller}
+      />
 
       <DisputeResolutionForm
         milestone={milestone}

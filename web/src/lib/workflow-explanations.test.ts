@@ -216,6 +216,36 @@ describe("getTimelineTruthExplanationCopy", () => {
     expect(copy).toContain("buyer");
     expect(copy).toContain("reclaimed");
   });
+
+  it("explains DisputeSettlementProposed as a pending consent proposal when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "DisputeSettlementProposed",
+    });
+
+    expect(copy).toContain("proposed");
+    expect(copy).toContain("counterparty accepts");
+  });
+
+  it("explains DisputeConsentSettled as a mutual-consent settlement when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "DisputeConsentSettled",
+    });
+
+    expect(copy).toContain("mutual consent");
+    expect(copy).toContain("protocol fee");
+  });
+
+  it("explains DisputeTimeoutResolved as a forced fallback outcome when truth note is missing", () => {
+    const copy = getTimelineTruthExplanationCopy({
+      truthNote: null,
+      eventType: "DisputeTimeoutResolved",
+    });
+
+    expect(copy).toContain("timeout");
+    expect(copy).toContain("fallback");
+  });
 });
 
 describe("getDealOverviewTrustExplanationCopy", () => {

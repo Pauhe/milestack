@@ -170,6 +170,18 @@ export function getTimelineTruthExplanationCopy(input: TimelineTruthExplanationI
     return "The buyer reclaimed escrowed funds for a funded milestone that was never submitted; the amount was credited to the buyer's withdrawable balance.";
   }
 
+  if (input.eventType === "DisputeSettlementProposed") {
+    return "A principal (buyer or seller) proposed a mutual-consent settlement split for the disputed milestone. Nothing settles until the counterparty accepts; re-proposing overwrites the pending proposal.";
+  }
+
+  if (input.eventType === "DisputeConsentSettled") {
+    return "Buyer and seller settled the dispute by mutual consent: the counterparty accepted the proposed split, which executed through the standard settlement path with the protocol fee on the seller portion.";
+  }
+
+  if (input.eventType === "DisputeTimeoutResolved") {
+    return "The dispute timeout elapsed without an arbiter ruling or consent settlement, so a principal forced the per-deal fallback outcome (refund buyer, release seller, or 50/50 split).";
+  }
+
   return "Timeline truth note unavailable from backend. Treat event attribution as conservative until truth context is present.";
 }
 
