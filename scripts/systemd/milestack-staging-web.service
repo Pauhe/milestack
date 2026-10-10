@@ -5,6 +5,8 @@
 [Unit]
 Description=Milestack staging web (next start :3200)
 After=milestack-staging-backend.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 WorkingDirectory=/home/henning/repos/milestack

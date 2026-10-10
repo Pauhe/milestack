@@ -5,6 +5,10 @@
 [Unit]
 Description=Milestack staging backend (Base Sepolia, Postgres index)
 After=network-online.target
+# Give up after 5 failed starts in 5 min instead of looping forever
+# (e.g. missing node_modules caused >1M restarts).
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 WorkingDirectory=/home/henning/repos/milestack/backend
